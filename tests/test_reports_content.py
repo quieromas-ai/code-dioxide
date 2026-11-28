@@ -109,6 +109,7 @@ async def test_stage_result_and_transcript(reports: Env) -> None:
         ).json()
     assert result["result_preview"] == "done…" and result["result"]["ok"] is True
     assert result["paths_unreviewed"] is None  # not a review stage
+    assert result["claims_unverified"] is None  # not a review or QA stage
     assert SK not in json.dumps(result)
     assert len(transcript["entries"]) == 1 and transcript["next_cursor"]
     assert SK not in json.dumps(transcript)
@@ -255,7 +256,12 @@ def _branch_repo(repo: Path) -> None:
 
 
 async def plant_review(
-    env: Env, tmp_path: Path, result: dict[str, object], extra: list[str] | None = None
+    env: Env,
+    tmp_path: Path,
+    result: dict[str, object],
+    extra: list[str] | None = None,
+    label: str = REVIEW,
+    phase: str = "Review",
 ) -> Path:
     """A completed lifecycle task whose review stage ran on a real worktree; the stage
     transcript is the fixture with its worktree path pointed at that repo."""
@@ -266,15 +272,15 @@ async def plant_review(
         run_id="wf_1", base_branch="main", branch="dioxide/feature-t1", worktree=str(repo),
     )  # fmt: skip
     await insert_attempt("r1", 1, ended_at=1.0)
-    await insert_step("r1", REVIEW, phase="Review", status="completed", agent_id="a0c1review")
+    await insert_step("r1", label, phase=phase, status="completed", agent_id="a0c1review")
     store = env.engine.runstore
     jsonl(store.task_dir("r1") / "journal.jsonl", [
-        {"type": "started", "key": "k1", "label": REVIEW, "agentId": "a0c1review",
-         "phase": "Review"},
+        {"type": "started", "key": "k1", "label": label, "agentId": "a0c1review",
+         "phase": phase},
         {"type": "result", "key": "k1", "agentId": "a0c1review", "result": result},
     ])  # fmt: skip
     text = REVIEW_TRANSCRIPT.read_text(encoding="utf-8") + "".join(e + "\n" for e in extra or [])
-    copy = store.step_copy_path("r1", REVIEW)
+    copy = store.step_copy_path("r1", label)
     copy.parent.mkdir(parents=True, exist_ok=True)
     copy.write_text(text.replace(FIXTURE_WORKTREE, str(repo)), encoding="utf-8")
     return repo
@@ -368,3 +374,132 @@ def test_quoted_diff_header_is_unquoted() -> None:
     assert _evidence([_result("Bash", text)], FIXTURE_WORKTREE) == {
         "docs/a b\u00e9.md", 'q"t\\\tx.py',
     }  # fmt: skip
+
+
+def _bash(
+    use_id: str, command: str, output: str | None = "ok", is_error: bool = False
+) -> list[str]:
+    """A Bash tool_use record, and its tool_result unless ``output`` is None."""
+    block = {"type": "tool_use", "id": use_id, "name": "Bash", "input": {"command": command}}
+    use = {"type": "assistant", "agentId": "a0c1review",
+           "message": {"id": f"m_{use_id}", "content": [block]}}  # fmt: skip
+    records = [use]
+    if output is not None:
+        records.append({"type": "user", "agentId": "a0c1review", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": use_id, "content": output,
+             "is_error": is_error},
+        ]}})  # fmt: skip
+    return [json.dumps(r) for r in records]
+
+
+NO_CHECKS: dict[str, object] = {"verdict": "approve", "findings": [], "coverage": COVERAGE}
+UNIT = [*_bash("u1", "ruff check ."), *_bash("u2", "run-tests tests/unit -q", "12 passed")]
+CLAIM = {"command": "run-tests tests/integrations/test_activity.py", "result": "pass",
+         "source": "executed"}  # fmt: skip
+
+
+async def _claims(env: Env, label: str = REVIEW) -> object:
+    async with client_as(env, Access.content) as client:
+        response = await client.get(f"/api/v1/tasks/r1/stages/{label}/result")
+    assert response.status_code == 200, response.text
+    assert "claims_unverified" in response.json()
+    return response.json()["claims_unverified"]
+
+
+async def _checked(
+    env: Env, tmp_path: Path, checks: object, extra: list[str], label: str = REVIEW
+) -> object:
+    phase = "QA" if label.startswith("qa") else "Review"
+    result = {**NO_CHECKS, "checks": checks}
+    await plant_review(env, tmp_path, result, extra, label, phase)
+    return await _claims(env, label)
+
+
+async def test_claim_without_a_matching_command_is_listed(reports: Env, tmp_path: Path) -> None:
+    # The 806 shape: an integration test result claimed, only unit commands ran.
+    found = await _checked(reports, tmp_path, [CLAIM], UNIT)
+    assert found == [
+        {"command": CLAIM["command"], "source": "executed", "reason": "no_matching_command"}
+    ]
+
+
+@pytest.mark.parametrize("source", ["not_verified", "reused"])
+async def test_reused_and_not_verified_claims_are_never_flagged(
+    reports: Env, tmp_path: Path, source: str
+) -> None:
+    claim = CLAIM | {"source": source, "evidence_path": "/x/verify.log"}
+    assert await _checked(reports, tmp_path, [claim], UNIT) == []
+
+
+async def test_cached_claim_is_checked_like_executed(reports: Env, tmp_path: Path) -> None:
+    found = await _checked(reports, tmp_path, [CLAIM | {"source": "cached"}], UNIT)
+    assert found == [
+        {"command": CLAIM["command"], "source": "cached", "reason": "no_matching_command"}
+    ]
+
+
+async def test_whitespace_and_env_prefix_still_match(reports: Env, tmp_path: Path) -> None:
+    ran = _bash("b1", "CI=1   run-tests  -q\n  tests/unit", "3 passed")
+    claim = {"command": " run-tests -q\ttests/unit ", "result": "pass", "source": "executed"}
+    assert await _checked(reports, tmp_path, [claim], ran) == []
+
+
+async def test_command_without_a_result_is_no_result(reports: Env, tmp_path: Path) -> None:
+    ran = _bash("b1", "run-tests tests/unit -q", output=None)
+    claim = {"command": "run-tests tests/unit -q", "result": "pass", "source": "executed"}
+    found = await _checked(reports, tmp_path, [claim], ran)
+    assert found == [{"command": claim["command"], "source": "executed", "reason": "no_result"}]
+
+
+async def test_a_finished_run_backs_a_claim_despite_an_unfinished_one(
+    reports: Env, tmp_path: Path
+) -> None:
+    ran = [*_bash("b1", "run-tests tests/unit -q", output=None), *UNIT[2:]]
+    claim = {"command": "run-tests tests/unit -q", "result": "pass", "source": "executed"}
+    assert await _checked(reports, tmp_path, [claim], ran) == []
+
+
+async def test_failed_command_still_backs_the_claim(reports: Env, tmp_path: Path) -> None:
+    ran = _bash("b1", "run-tests tests/unit -q", "1 failed", is_error=True)
+    claim = {"command": "run-tests tests/unit -q", "result": "fail", "source": "executed"}
+    assert await _checked(reports, tmp_path, [claim], ran) == []  # result mismatch is not judged
+
+
+async def test_empty_checks_list_has_nothing_unverified(reports: Env, tmp_path: Path) -> None:
+    assert await _checked(reports, tmp_path, [], UNIT) == []
+
+
+async def test_blank_command_never_matches(reports: Env, tmp_path: Path) -> None:
+    blank = {"command": "  ", "result": "pass", "source": "executed"}
+    found = await _checked(reports, tmp_path, [blank], UNIT)
+    assert found == [{"command": "  ", "source": "executed", "reason": "no_matching_command"}]
+
+
+async def test_qa_stage_claims_are_checked(reports: Env, tmp_path: Path) -> None:
+    found = await _checked(reports, tmp_path, [CLAIM], UNIT, label="qa-r1")
+    assert [f["reason"] for f in found] == ["no_matching_command"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize("case", ["no_checks", "malformed", "pruned", "implement"])
+async def test_claims_not_knowable_are_null(reports: Env, tmp_path: Path, case: str) -> None:
+    result = {**NO_CHECKS, "checks": [CLAIM]}
+    label, phase = (REVIEW, "Review")
+    if case == "no_checks":
+        result = NO_CHECKS
+    elif case == "malformed":
+        result = {**NO_CHECKS, "checks": "none"}
+    elif case == "implement":
+        label, phase = ("implement", "Implement")  # not a review or QA stage
+    await plant_review(reports, tmp_path, result, UNIT, label, phase)
+    if case == "pruned":
+        reports.engine.runstore.step_copy_path("r1", REVIEW).unlink()
+    assert await _claims(reports, label) is None
+
+
+async def test_claims_leak_nothing_but_the_claimed_command(reports: Env, tmp_path: Path) -> None:
+    ran = _bash("b1", "deploy --token SECRET-TRANSCRIPT-TEXT", "SECRET-OUTPUT")
+    await plant_review(reports, tmp_path, {**NO_CHECKS, "checks": [CLAIM]}, ran)
+    async with client_as(reports, Access.content) as client:
+        response = await client.get(f"/api/v1/tasks/r1/stages/{REVIEW}/result")
+    assert "SECRET" not in response.text
+    assert response.json()["claims_unverified"][0]["command"] == CLAIM["command"]

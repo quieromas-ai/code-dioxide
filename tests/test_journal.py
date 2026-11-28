@@ -28,8 +28,10 @@ import pytest
 
 from src.classify import Outcome, classify
 from src.journal import (
+    BashCommand,
     JournalStep,
     ToolCall,
+    bash_commands,
     cached_label,
     find_run_id,
     last_activity,
@@ -587,3 +589,22 @@ def test_step_tool_calls_without_result_list_and_repeated_blocks(tmp_path: Path)
 def test_step_tool_calls_unreadable_or_other_agent(tmp_path: Path) -> None:
     assert step_tool_calls(tmp_path / "missing.jsonl") is None
     assert step_tool_calls(REVIEW_TRANSCRIPT, "a-previous") is None
+
+
+def test_bash_commands_lists_bash_calls_with_a_has_result_flag() -> None:
+    calls = [
+        ToolCall("t1", "Bash", {"command": "ls"}, None, None),  # no result yet
+        ToolCall("t2", "Read", {"file_path": "/x"}, "1\tx", None),
+        ToolCall("t3", "Bash", {"command": "make test"}, "", True),  # empty result, failed
+        ToolCall("t4", "Bash", {"description": "no command"}, "x", False),
+        ToolCall("t5", "Bash", {"command": 7}, "x", False),
+    ]
+    assert bash_commands(calls) == [BashCommand("ls", False), BashCommand("make test", True)]
+
+
+def test_bash_commands_of_the_review_fixture_keep_failed_commands() -> None:
+    calls = step_tool_calls(REVIEW_TRANSCRIPT, "a0c1review")
+    assert calls is not None
+    found = bash_commands(calls)
+    assert len(found) == 4 and all(c.has_result for c in found)
+    assert "show dioxide/feature-t1:src/gone.py" in found[3].command  # the is_error call

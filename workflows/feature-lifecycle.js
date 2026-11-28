@@ -79,15 +79,34 @@ const COVERAGE = {
   },
 };
 
+// Every test or linter result a review or QA stage states: the command as run, its result, and
+// where the result came from. The server compares executed/cached entries with the stage's own
+// Bash commands (`claims_unverified`); a warning only, this script never reads it.
+const CHECKS = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      command: { type: "string" },
+      result: { enum: ["pass", "fail"] },
+      source: { enum: ["executed", "cached", "reused", "not_verified"] },
+      evidence_path: { type: "string" },
+      tests_executed: { type: "integer", minimum: 0 },
+    },
+    required: ["command", "result", "source"],
+  },
+};
+
 const REVIEW_SCHEMA = {
   type: "object",
   properties: {
     verdict: { enum: ["approve", "changes"] },
     findings: STRINGS,
     coverage: COVERAGE,
+    checks: CHECKS,
     needs_human: QUESTION,
   },
-  required: ["verdict", "findings", "coverage"],
+  required: ["verdict", "findings", "coverage", "checks"],
 };
 
 const QA_SCHEMA = {
@@ -97,9 +116,10 @@ const QA_SCHEMA = {
     failures: STRINGS,
     evidence: { type: "string" },
     head_sha: FULL_SHA,
+    checks: CHECKS,
     needs_human: QUESTION,
   },
-  required: ["gate", "failures", "evidence", "head_sha"],
+  required: ["gate", "failures", "evidence", "head_sha", "checks"],
 };
 
 const DEPLOY_SCHEMA = {
@@ -327,6 +347,16 @@ function fixPrompt(kind, plan, items) {
   );
 }
 
+// Shared by the review and QA prompts: how a test or linter claim is recorded.
+const CLAIMS =
+  "Every test or linter result you mention goes into checks (an empty list when you mention " +
+  "none): copy the command exactly as you ran it, and give its result. Set source to " +
+  "executed only for a command you ran in this session, cached when it ran here but the tool " +
+  "reported up-to-date work, reused when you took the result from the verify log or from " +
+  "another stage's evidence file (name that file in evidence_path), not_verified when you " +
+  "repeat a claim you did not check. tests_executed, when the output states it, is the number " +
+  "of tests the command ran. Not re-running tests is acceptable when you say so.";
+
 function reviewPrompt(plan) {
   return prompt(
     `Stage: review. List the changed paths with \`git -C ${sh(A.worktree)} diff --name-only ` +
@@ -336,8 +366,8 @@ function reviewPrompt(plan) {
       "non-production paths are in scope. Every listed path gets a coverage entry. Files added " +
       "on the branch (git status A), including new test files, are reviewed as code. Seeing a " +
       "path in --stat output is not a review of it: open its diff or read the file. A generated " +
-      "file may be skipped with a reason. Do not modify files or commits. Return approve, or " +
-      "changes with concrete findings, and the coverage.",
+      "file may be skipped with a reason. Do not modify files or commits. " + CLAIMS + " Return " +
+      "approve, or changes with concrete findings, the coverage and the checks.",
     planSection(plan),
     guidanceSection(),
   );
@@ -348,8 +378,9 @@ function qaPrompt(plan, stageLabel) {
     `Stage: QA. Verify branch ${A.branch} in the worktree against the acceptance criteria of ` +
       `the task in ${BRIEF} and the plan. Do not modify files or commits, with one exception: ` +
       `create the directory ${A.run_dir}/out/evidence/${stageLabel}/ and save every evidence ` +
-      "file (screenshots, logs) there; it is the only place you may write. Return green or " +
-      "red with the failures, your evidence with the paths of those files, and the head sha " +
+      "file (screenshots, logs) there; it is the only place you may write. " + CLAIMS + " " +
+      "Return green or red with the failures, your evidence with the paths of those files, the " +
+      "checks, and the head sha " +
       `you verified (the full sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`).`,
     planSection(plan),
     guidanceSection(),

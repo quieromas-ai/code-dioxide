@@ -136,7 +136,7 @@ the `data` fields kept outside admin scope:
 "system_prompt"}`; `/tasks/{id}/prompts` `{"task", "description", "input_context", "args",
 "workflow_script", "agents": [{"n", "definitions"}], "stages": [{"label", "prompt_preview",
 "prompt"}]}`; `/stages/{label}/result` `{"label", "result_preview", "result", "files_changed",
-"paths_unreviewed"}`
+"paths_unreviewed", "claims_unverified"}`
 (`files_changed`: `[{"status", "path"}]` from the server's `git diff --name-status --no-renames`
 between the worktree head recorded at the previous completed step and at this one: steps
 completing together or in parallel share it, a merge or rebase lists everything the head moved
@@ -148,5 +148,20 @@ with transcript evidence (a `+++ b/<path>` diff header, git-quoted or not, in an
 or a Read of `<worktree>/<path>`) or `skipped` with a reason for a path the branch did not
 add (an added file, a new test in particular, is reviewed as code: skipping it is listed); `[]` when every path is covered; null for other
 stages and when not knowable: no worktree, no stage transcript, a result without `coverage`);
+`claims_unverified`, review and QA stages, a warning computed on read, never a gate: the entries
+of the result's `checks` (`{command, result, source, evidence_path?, tests_executed?}`) with
+`source` `executed` or `cached` that the stage's own transcript does not back, each as
+`{"command", "source", "reason"}` (`command` is the claim's own text; nothing else of the
+transcript is exposed). An entry is backed when a Bash command of the transcript contains its
+`command` (both whitespace-normalised, so an env prefix, a wrapper or extra arguments around it
+still match) and has a result. `reason`: `no_matching_command` (no Bash command contains it; a
+blank command never matches), `no_result` (such a command exists but none has a result yet).
+`reused` and `not_verified` entries are never listed; `[]` when every checked entry is backed,
+or `checks` is empty; null for other stages and when not knowable (a result without a `checks`
+list, no stage transcript). Limits: matching is by substring, so a paraphrased command is a
+false warning; a matching command proves it ran, not that the stated `result` is right (a
+failed command backs a `pass` claim: there is no result-mismatch reason, the transcript is not
+read for pass or fail); claims written only in prose, outside `checks`, are not seen, only the
+prompt and role wording cover them;
 `/stages/{label}/transcript` `{"entries", "next_cursor", "done"}`; `/tasks/{id}/summary`
 `{"task", "summary", "generated_at", "basis_at", "cached", "cost_usd", "tokens"}`.

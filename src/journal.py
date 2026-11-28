@@ -530,6 +530,24 @@ def step_tool_calls(transcript: Path, agent_id: str | None = None) -> list[ToolC
     ]
 
 
+@dataclass(frozen=True)
+class BashCommand:
+    """A Bash command a stage ran; ``has_result``: its ``tool_result`` is written (a failed
+    command has one too: ``ToolCall.is_error`` is not read here)."""
+
+    command: str
+    has_result: bool
+
+
+def bash_commands(calls: list[ToolCall]) -> list[BashCommand]:
+    """The Bash calls of ``step_tool_calls`` with a string ``input.command``, in order."""
+    return [
+        BashCommand(call.input["command"], call.result is not None)
+        for call in calls
+        if call.name == "Bash" and isinstance(call.input.get("command"), str)
+    ]
+
+
 def step_source(
     cwd: str,
     session_id: str | None,

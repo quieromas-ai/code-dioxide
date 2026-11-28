@@ -22,10 +22,17 @@ SETUP = {"head_sha": "base0", "reused": False, "exit_code": 0}
 IMPL = {"commits": ["c1"], "tests_green": True, "head_sha": "h-impl"}
 FIX = {"commits": ["c2"], "tests_green": True, "head_sha": "h-fix"}
 COVERAGE = [{"path": "src/thing.py", "status": "reviewed", "reason": ""}]
-APPROVE = {"verdict": "approve", "findings": [], "coverage": COVERAGE}
-CHANGES = {"verdict": "changes", "findings": ["rename foo"], "coverage": COVERAGE}
-GREEN = {"gate": "green", "failures": [], "evidence": "all passed", "head_sha": "h-qa"}
-RED = {"gate": "red", "failures": ["test_bar fails"], "evidence": "1 failed", "head_sha": "h-x"}
+APPROVE = {"verdict": "approve", "findings": [], "coverage": COVERAGE, "checks": []}
+CHANGES = {
+    "verdict": "changes", "findings": ["rename foo"], "coverage": COVERAGE, "checks": []
+}  # fmt: skip
+GREEN = {
+    "gate": "green", "failures": [], "evidence": "all passed", "head_sha": "h-qa", "checks": []
+}  # fmt: skip
+RED = {
+    "gate": "red", "failures": ["test_bar fails"], "evidence": "1 failed", "head_sha": "h-x",
+    "checks": [],
+}  # fmt: skip
 DEPLOYED = {"deployed": True, "health_checks": ["health ok"]}
 MERGED = {"merge_sha": "m1", "already_merged": False, "exit_code": 0}
 
@@ -321,13 +328,63 @@ def test_review_schema_requires_coverage() -> None:
     jsonschema.validate(APPROVE | {"coverage": [*COVERAGE, skipped]}, schema)
     jsonschema.validate(APPROVE | {"coverage": [{"path": "a.py", "status": "reviewed"}]}, schema)
     for bad in (
-        {"verdict": "approve", "findings": []},
+        {"verdict": "approve", "findings": [], "checks": []},
         APPROVE | {"coverage": [{"path": "a.py", "status": "glanced", "reason": ""}]},
         APPROVE | {"coverage": [{"path": "a.py", "reason": "generated"}]},
         APPROVE | {"coverage": [{"status": "reviewed"}]},
     ):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, schema)
+
+
+CHECK = {"command": "make test", "result": "pass", "source": "executed"}
+
+
+@pytest.mark.parametrize("label", ["review-r1-rev-a", "qa-r1"])
+def test_schemas_require_a_checks_list(label: str) -> None:
+    schema = _call(_run(_args(), _responses()), label)["schema"]
+    sample = APPROVE if label.startswith("review") else GREEN
+    without = {k: v for k, v in sample.items() if k != "checks"} | (
+        {"head_sha": "a" * 40} if label == "qa-r1" else {}
+    )
+    assert "checks" in schema["required"]
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(without, schema)
+    jsonschema.validate(without | {"checks": []}, schema)
+    optional = CHECK | {"evidence_path": "/x/verify.log", "tests_executed": 0}
+    jsonschema.validate(without | {"checks": [CHECK, optional]}, schema)
+    for source in ("executed", "cached", "reused", "not_verified"):
+        jsonschema.validate(without | {"checks": [CHECK | {"source": source}]}, schema)
+    bad_entries = [
+        CHECK | {"source": "trust-me"}, CHECK | {"result": "maybe"},
+        CHECK | {"tests_executed": -1}, CHECK | {"tests_executed": 1.5},
+        {k: v for k, v in CHECK.items() if k != "command"},
+        {k: v for k, v in CHECK.items() if k != "result"},
+        {k: v for k, v in CHECK.items() if k != "source"},
+    ]  # fmt: skip
+    for entry in bad_entries:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(without | {"checks": [entry]}, schema)
+
+
+@pytest.mark.parametrize("label", ["review-r1-rev-a", "qa-r1"])
+def test_review_and_qa_prompts_share_the_claims_wording(label: str) -> None:
+    prompt = _call(_run(_args(), _responses()), label)["prompt"]
+    flat = " ".join(prompt.split())
+    assert "Every test or linter result you mention goes into checks" in flat
+    assert "copy the command exactly as you ran it" in flat
+    for source in ("executed", "cached", "reused", "not_verified"):
+        assert source in flat
+    assert "evidence_path" in flat and "tests_executed" in flat
+    assert "Not re-running tests is acceptable when you say so" in flat
+    for runner in ("pytest", "gradle", "--rerun-tasks"):
+        assert runner not in prompt.lower()
+
+
+def test_qa_prompt_keeps_evidence_and_the_checks_do_not_replace_it() -> None:
+    qa = _call(_run(_args(), _responses()), "qa-r1")
+    assert "evidence" in qa["schema"]["required"]
+    assert "evidence" in qa["prompt"]
 
 
 def test_review_loop_then_approve() -> None:

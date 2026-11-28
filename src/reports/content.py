@@ -197,6 +197,7 @@ async def stage_result(
             "result_preview": PRUNED_FIELD if pruned and entry is None else preview,
             "result": PRUNED_FIELD if pruned and step is None else result,
             "paths_unreviewed": _paths_unreviewed(engine, view, run, label, step),
+            "claims_unverified": _claims_unverified(engine, view, run, label, step),
         }
 
     found = await asyncio.to_thread(read)
@@ -294,6 +295,20 @@ def _uncovered(listed: dict[str, str], coverage: list[Any], evidence: set[str]) 
     return [path for path in listed if not covered(path)]
 
 
+def _stage_calls(
+    engine: TaskEngine, view: TaskView, run: RunLocator, label: str, step: journal.JournalStep
+) -> list[journal.ToolCall] | None:
+    """The tool calls of a stage's transcript (``journal.step_source``: the live one, else the
+    run-store copy); None when there is none."""
+    task = view.task
+    source = journal.step_source(
+        task.cwd or ".", task.session_id, run.ref.run_id if run.ref else None,
+        engine.settings.claude_home, step.agent_id, engine.runstore.step_copy_path(task.id, label),
+        run.ref.transcript_dir if run.ref else None,
+    )  # fmt: skip
+    return journal.step_tool_calls(source, step.agent_id)
+
+
 def _paths_unreviewed(
     engine: TaskEngine,
     view: TaskView,
@@ -316,15 +331,66 @@ def _paths_unreviewed(
     listed = _names_changed(task.worktree, task.base_branch, row.get("git_head") or task.branch)
     if listed is None or task.worktree is None:
         return None
-    source = journal.step_source(
-        task.cwd or ".", task.session_id, run.ref.run_id if run.ref else None,
-        engine.settings.claude_home, step.agent_id, engine.runstore.step_copy_path(task.id, label),
-        run.ref.transcript_dir if run.ref else None,
-    )  # fmt: skip
-    calls = journal.step_tool_calls(source, step.agent_id)
+    calls = _stage_calls(engine, view, run, label, step)
     if calls is None:
         return None
     return _uncovered(listed, coverage, _evidence(calls, task.worktree))
+
+
+# ``checks`` sources a Bash command in the transcript has to back; ``reused`` and
+# ``not_verified`` are never checked.
+_CHECKED_SOURCES = ("executed", "cached")
+
+
+def _squash(text: str) -> str:
+    """``text`` with every run of whitespace collapsed to one space, and trimmed."""
+    return " ".join(text.split())
+
+
+def _unbacked(checks: list[Any], commands: list[journal.BashCommand]) -> list[dict[str, str]]:
+    """The ``executed`` / ``cached`` entries of ``checks`` no Bash command backs: a command that
+    contains the entry's command (both whitespace-normalised, so an env prefix or extra
+    arguments around it still match) and has a result. Each as ``{command, source, reason}``,
+    reason ``no_matching_command`` (no command contains it) or ``no_result`` (one does, none
+    with a result). A failed command backs a claim too: the stated result is not compared. Any
+    check on the entries goes here, one rule per entry."""
+    ran = [(_squash(c.command), c.has_result) for c in commands]
+    found = []
+    for entry in checks:
+        command = entry.get("command") if isinstance(entry, dict) else None
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if source not in _CHECKED_SOURCES or not isinstance(command, str):
+            continue
+        wanted = _squash(command)
+        seen = [done for text, done in ran if wanted and wanted in text]
+        if any(seen):
+            continue
+        reason = "no_result" if seen else "no_matching_command"
+        found.append({"command": command, "source": source, "reason": reason})
+    return found
+
+
+def _claims_unverified(
+    engine: TaskEngine,
+    view: TaskView,
+    run: RunLocator,
+    label: str,
+    step: journal.JournalStep | None,
+) -> list[dict[str, str]] | None:
+    """For a review or QA stage, the ``checks`` it declared as run here (``executed`` /
+    ``cached``) that its transcript (``journal.step_source``) holds no finished Bash command
+    for (``_unbacked``); ``[]`` when all are backed. A warning, computed on read; None for other
+    stages and when not knowable (a result without a ``checks`` list, no transcript)."""
+    stage = normalize_stage(label)
+    if not (stage.startswith("review-") or stage == "qa") or step is None:
+        return None
+    checks = step.result.get("checks") if isinstance(step.result, dict) else None
+    if not isinstance(checks, list):
+        return None
+    calls = _stage_calls(engine, view, run, label, step)
+    if calls is None:
+        return None
+    return _unbacked(checks, journal.bash_commands(calls))
 
 
 async def _files_changed(db: aiosqlite.Connection, task_id: str, label: str) -> Any:

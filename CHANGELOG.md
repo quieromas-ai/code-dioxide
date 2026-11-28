@@ -14,6 +14,12 @@ All notable changes to code-dioxide. The format follows
   `coverage: [{path, status: reviewed|skipped, reason?}]`, one entry per listed path (a skip
   needs a reason). Runs keep their frozen script copy, so tasks already in flight are
   unaffected.
+- Lifecycle review and QA stages (tasks first launched on this release): the result requires
+  `checks: [{command, result: pass|fail, source: executed|cached|reused|not_verified,
+  evidence_path?, tests_executed?}]` (an empty list is valid), and the prompts tell the stage to
+  record every test or linter result it mentions there, with the command as run. QA keeps
+  `verification`; `checks` lists every command claim. Runs keep their frozen script copy, so
+  tasks already in flight are unaffected.
 
 ### Added
 
@@ -21,6 +27,10 @@ All notable changes to code-dioxide. The format follows
   changed paths that the declared `coverage` and the stage transcript (a `+++ b/<path>` diff
   header or a Read of the file) do not show as reviewed; a file the branch added counts as
   unreviewed when skipped. A warning, computed on read; null when not knowable.
+- `GET /api/v1/tasks/{id}/stages/{label}/result`: `claims_unverified` for review and QA stages,
+  the `checks` entries marked `executed` or `cached` that no finished Bash command of the stage
+  transcript contains (`[{command, source, reason: no_matching_command|no_result}]`); `reused`
+  and `not_verified` entries are never listed. A warning, never a gate; null when not knowable.
 
 ## 0.2.0 - 2026-11-28
 
