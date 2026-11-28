@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,6 +7,7 @@ from typing import Any
 import yaml
 
 from src.config import Settings
+from src.projects import load_projects
 from src.registry import AgentDef, load_agents, yaml_problem
 
 DEFAULT_BRANCH_TEMPLATE = "dioxide/{slug}-{id8}"
@@ -32,6 +34,8 @@ class Roles:
     aliases: dict[str, str] = field(default_factory=dict)
     branch_template: str = DEFAULT_BRANCH_TEMPLATE
     known_agents: frozenset[str] = frozenset()
+    # projects.yaml: resolved project path -> verify command (src/projects.py)
+    projects: dict[str, str] = field(default_factory=dict)
 
     def resolve(self, name: str) -> str:
         """Alias -> agent slug; an agent slug resolves to itself; anything else is a KeyError."""
@@ -100,8 +104,10 @@ def load_registry(
     """Agents + roles, at boot and at every hot reload; any configuration error raises ValueError.
 
     A missing agents dir is tolerated (empty registry, warning) only when roles.yaml is also
-    absent; without roles.yaml every task is a single task.
+    absent; without roles.yaml every task is a single task. projects.yaml is validated on every
+    load and carried on the roles (only lifecycle tasks use it).
     """
+    projects = load_projects(settings.projects_path)
     has_roles = settings.roles_path.is_file()
     if not settings.agents_dir.is_dir():
         if has_roles:
@@ -112,21 +118,24 @@ def load_registry(
                        extra={"agents_dir": str(settings.agents_dir)})  # fmt: skip
         return {}, None
     agents = load_agents(settings.agents_dir)
-    return agents, load_roles(settings.roles_path, agents) if has_roles else None
+    if not has_roles:
+        return agents, None
+    roles = load_roles(settings.roles_path, agents)
+    return agents, dataclasses.replace(roles, projects=projects)
 
 
 def registry_signature(settings: Settings) -> tuple[int, frozenset[str]]:
-    """Cheap change detector (stat only): newest mtime of ``agents/*.md`` and roles.yaml, plus
-    the file names, so a deleted file changes it too."""
+    """Cheap change detector (stat only): newest mtime of ``agents/*.md``, roles.yaml and
+    projects.yaml, plus the file names, so a deleted file changes it too."""
     newest = 0
     names: set[str] = set()
-    paths = [settings.roles_path]
+    paths = [settings.roles_path, settings.projects_path]
     if settings.agents_dir.is_dir():
         paths += settings.agents_dir.glob("*.md")
     for path in paths:
         try:
             newest = max(newest, path.stat().st_mtime_ns)
-        except OSError:  # absent (roles.yaml is optional) or gone mid-scan
+        except OSError:  # absent (roles.yaml, projects.yaml are optional) or gone mid-scan
             continue
         names.add(path.name)
     return newest, frozenset(names)

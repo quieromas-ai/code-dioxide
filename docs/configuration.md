@@ -11,7 +11,7 @@ after a change.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `DIOXIDE_HOME` | `~/.code-dioxide` | Home dir: `.env`, `agents/`, `roles.yaml`, optional `mcp.json`, `data/`, `worktrees/`. |
+| `DIOXIDE_HOME` | `~/.code-dioxide` | Home dir: `.env`, `agents/`, `roles.yaml`, optional `projects.yaml` and `mcp.json`, `data/`, `worktrees/`. |
 | `DIOXIDE_HOST` / `DIOXIDE_PORT` | `127.0.0.1` / `8500` | Bind address. |
 | `DIOXIDE_AUTH_TOKEN` | none | Bearer token; required unless `auth_disabled`. |
 | `DIOXIDE_AUTH_DISABLED` | `false` | Turn authentication off (local development only). |
@@ -26,7 +26,7 @@ after a change.
 | `DIOXIDE_CLAUDE_BIN` | `claude` | The Claude Code binary. |
 | `DIOXIDE_PARENT_MODEL` | unset | `--model` for the lifecycle parent session. |
 | `DIOXIDE_PARENT_EFFORT` | unset | `--effort` for the lifecycle parent: `low`, `medium`, `high`, `xhigh`, `max`. |
-| `DIOXIDE_SCRIPT_MODEL` | unset (parent's model) | Model of the role-less `setup`, `merge` and `interpret-*` stages. Unset: they run on the parent's model, and the server logs a hint at start. |
+| `DIOXIDE_SCRIPT_MODEL` | unset (parent's model) | Model of the role-less `setup`, `merge`, `verify-*` and `interpret-*` stages. Unset: they run on the parent's model, and the server logs a hint at start. |
 | `DIOXIDE_DEFAULT_PROJECT_DIR` | unset | Repo used when `input_context` has no `project_dir`. |
 | `DIOXIDE_CLAUDE_HOME` | `~/.claude` | Where Claude Code keeps sessions (read for live step logs). |
 | `DIOXIDE_EXTRA_PATH` | `[]` | Prepended to every session's `PATH` and to the `service install` `PATH`. |
@@ -137,10 +137,11 @@ Every named agent must exist. Give `lifecycle_agent` an agent of its own (the ex
 `coordinator`): a lifecycle run does not use its prompt or model, so sharing it with a role only
 makes that agent show two roles. Without `roles.yaml`, every task is a single task.
 
-Agent edits (`<home>/agents/*.md`, `roles.yaml`) apply to the next attempt; no restart. Files are
-re-read before a launch when one changed; an invalid edit keeps the last good registry (event
-`agents_reload_failed`, a global event). A reloaded `roles.yaml` applies to lifecycle tasks not yet
-prepared; a prepared lifecycle keeps its roles, since its args are fixed at the first launch.
+Agent edits (`<home>/agents/*.md`, `roles.yaml`) apply to the next attempt; an edit to
+`projects.yaml` applies to tasks submitted after the edit. No restart. Files are re-read before a launch when one changed; an invalid edit keeps the last good
+registry (event `agents_reload_failed`, a global event). A reloaded `roles.yaml` applies to
+lifecycle tasks not yet prepared; a prepared lifecycle keeps its roles, since its args are fixed
+at the first launch.
 Each attempt runs with its own `attempt-<n>.agents.json` in its run dir.
 
 Delegating to `lifecycle_agent` (directly or through an alias) always runs the full lifecycle;
@@ -150,3 +151,46 @@ Agent files are Claude Code agent definitions: Markdown with YAML frontmatter. d
 the keys `name`, `description`, `model`, `effort`, `tools`, `disallowedTools`, `skills`,
 `mcpServers` and `memory` (snake_case spellings are accepted as aliases) and rejects any other
 key at startup, because Claude Code silently ignores unknown keys.
+
+## projects.yaml
+
+`<home>/projects.yaml` (optional, beside `roles.yaml`) declares one verify command per project.
+It lives in the dioxide home, never in a target repo, so a task branch cannot change its own
+gate:
+
+```yaml
+projects:
+  /absolute/path/to/project:
+    verify: "make check"       # one shell command, run with `bash -c` in the task worktree
+```
+
+- The key is the absolute project path. It is matched exactly against the task's project dir
+  (`project_dir`, else `default_project_dir`) after both are resolved (symlinks, `..`): no
+  globbing, no parent lookup. `verify` is the only key. A relative key, an unknown key or an
+  empty command is refused like an invalid `roles.yaml`: at startup the server does not start;
+  at a hot reload the last good registry stays (event `agents_reload_failed`).
+- No file, or no entry for the project: the project is undeclared and the lifecycle runs
+  without a verify stage.
+- The command is resolved when a lifecycle task is submitted and frozen as the read-only file
+  `<run>/inputs/verify-command`; an edit applies to tasks submitted after it. It reaches the
+  script by file path, never through prompt text.
+
+For a declared project the lifecycle runs a script stage, `verify-r<n>` (review loop) or
+`verify-qa-r<n>` (QA loop), at the start of every review and QA round. It runs
+`workflows/stage/verify.sh`, which writes the command's output to
+`<run>/out/evidence/<label>/verify.log` and its result to `result.json` beside it
+(`{head_sha, tree_clean, command, command_exit_code, log_path, duration_s, mode}`). A green
+result for the same head on a clean tree is reused (`mode: reused`, no new run), so the command
+runs once per head; a red result is never reused. Any non-zero exit is red: the round fails
+without calling the reviewers or QA and goes to a fix round, using one round of that loop's
+budget. The review and QA prompts name the log as evidence they may reuse; QA records how it
+verified the head in `verification.mode` (`executed`, `cached`, `reused` or `none`).
+
+The command must:
+
+- finish in under 10 minutes (the stage runs it in the foreground with the Bash tool's
+  600000 ms maximum timeout);
+- fail (exit non-zero) when it runs or collects zero tests: a run that executed no tests is not
+  a pass, and only the command itself can tell. Long end-to-end suites stay with the QA agent;
+- leave no untracked, non-ignored files in the worktree (build output belongs in `.gitignore`):
+  otherwise the next verify on the same head sees a dirty tree and does not reuse the result.

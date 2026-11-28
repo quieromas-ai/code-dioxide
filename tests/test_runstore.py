@@ -37,6 +37,13 @@ def test_inputs_readonly(tmp_path: Path) -> None:
     plan = paths.inputs_dir / "plan.json"
     assert json.loads(plan.read_text()) == {"steps": ["a"]}
     assert mode(plan) == 0o444
+    assert not (paths.inputs_dir / "verify-command").exists()
+
+    store.write_inputs(TASK_ID, brief, verify_command="make check && echo 'ok'")
+    verify = paths.inputs_dir / "verify-command"
+    assert verify.read_text() == "make check && echo 'ok'"
+    assert mode(verify) == 0o444
+    assert mode(paths.inputs_dir) == 0o555
 
     answer = store.write_answer(TASK_ID, 1, "blue")
     assert answer == paths.inputs_dir / "answers" / "1.md"

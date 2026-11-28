@@ -53,6 +53,7 @@ def test_defaults_match_spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert s.data_dir == tmp_path / "data"
     assert s.db_path == tmp_path / "data" / "dioxide.db"
     assert s.roles_path == tmp_path / "roles.yaml"
+    assert s.projects_path == tmp_path / "projects.yaml"
     assert s.runs_dir == tmp_path / "data" / "runs"
     assert s.worktrees_dir == tmp_path / "worktrees"
     assert s.server_log_path == tmp_path / "data" / "server.log"

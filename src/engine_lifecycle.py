@@ -56,6 +56,8 @@ _PHASES = (
     ("plan", "Plan"),
     ("setup", "Setup"),
     ("implement", "Implement"),
+    ("verify-qa-", "QA"),  # before verify-: the QA loop's verify stage
+    ("verify-", "Review"),
     ("review-", "Review"),
     ("fix-", "Review"),
     ("qa-", "QA"),
@@ -120,7 +122,9 @@ async def prepare(engine: "TaskEngine", task: Task) -> Task | None:
     if source is None:
         raise LaunchProblem(f"workflow script {SCRIPT_NAME} not found (package or source tree)")
     try:
-        args = build_lifecycle_args(task, engine.settings, roles)
+        command_file = engine.runstore.verify_command_path(task.id)
+        verify = str(command_file) if command_file.is_file() else None
+        args = build_lifecycle_args(task, engine.settings, roles, verify_command=verify)
         script = await asyncio.to_thread(
             engine.runstore.snapshot_script, task.id, source, EXECUTABLES
         )

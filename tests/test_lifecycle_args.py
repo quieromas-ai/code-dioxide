@@ -57,8 +57,12 @@ def test_args_deterministic_and_small(tmp_path: Path) -> None:
     task = _task(tmp_path, brief, context)
     settings = _settings(tmp_path)
 
-    first = json.dumps(build_lifecycle_args(task, settings, ROLES), sort_keys=True)
-    second = json.dumps(build_lifecycle_args(task, settings, ROLES), sort_keys=True)
+    first = json.dumps(
+        build_lifecycle_args(task, settings, ROLES, verify_command=None), sort_keys=True
+    )
+    second = json.dumps(
+        build_lifecycle_args(task, settings, ROLES, verify_command=None), sort_keys=True
+    )
 
     assert first == second
     assert len(first.encode()) < 2048
@@ -67,7 +71,7 @@ def test_args_deterministic_and_small(tmp_path: Path) -> None:
 
 def test_args_shape_from_task_settings_roles(tmp_path: Path) -> None:
     task = _task(tmp_path, "do it", {"approved_plan": {"steps": []}, "plan_gate": True})
-    args = build_lifecycle_args(task, _settings(tmp_path), ROLES)
+    args = build_lifecycle_args(task, _settings(tmp_path), ROLES, verify_command=None)
     assert args == {
         "task_id": "t-1",
         "run_dir": str(tmp_path / "runs" / "t-1"),
@@ -92,19 +96,31 @@ def test_args_shape_from_task_settings_roles(tmp_path: Path) -> None:
 
 def test_args_plan_flags_default_false(tmp_path: Path) -> None:
     task = _task(tmp_path, "do it", {"plan_gate": "yes", "approved_plan": None})
-    args = build_lifecycle_args(task, _settings(tmp_path), ROLES)
+    args = build_lifecycle_args(task, _settings(tmp_path), ROLES, verify_command=None)
     assert args["plan_gate"] is False
     assert args["plan_pinned"] is False
 
 
 def test_script_model_frozen_only_when_set(tmp_path: Path) -> None:
     task = _task(tmp_path, "brief", {})
-    unset = build_lifecycle_args(task, _settings(tmp_path), ROLES)
+    unset = build_lifecycle_args(task, _settings(tmp_path), ROLES, verify_command=None)
     assert "script_model" not in unset  # args frozen before the setting: unchanged shape
     cheap = _settings(tmp_path).model_copy(update={"script_model": "haiku"})
-    args = build_lifecycle_args(task, cheap, ROLES)
+    args = build_lifecycle_args(task, cheap, ROLES, verify_command=None)
     assert args == {**unset, "script_model": "haiku"}
-    assert json.dumps(args) == json.dumps(build_lifecycle_args(task, cheap, ROLES))
+    assert json.dumps(args) == json.dumps(
+        build_lifecycle_args(task, cheap, ROLES, verify_command=None)
+    )
+
+
+def test_verify_command_frozen_only_when_declared(tmp_path: Path) -> None:
+    task = _task(tmp_path, "brief", {})
+    settings = _settings(tmp_path)
+    undeclared = build_lifecycle_args(task, settings, ROLES, verify_command=None)
+    assert "verify_command" not in undeclared  # args frozen before it existed: unchanged shape
+    path = str(tmp_path / "runs" / "t-1" / "inputs" / "verify-command")
+    declared = build_lifecycle_args(task, settings, ROLES, verify_command=path)
+    assert declared == {**undeclared, "verify_command": path}
 
 
 def test_script_model_must_not_be_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

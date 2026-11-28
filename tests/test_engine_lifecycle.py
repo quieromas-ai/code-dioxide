@@ -84,6 +84,85 @@ def mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
+# -- verify declaration (projects.yaml) -------------------------------------------------------
+@pytest.mark.parametrize(
+    ("label", "phase"),
+    [
+        ("verify-r1", "Review"), ("verify-r3@a2", "Review"), ("verify-qa-r1", "QA"),
+        ("verify-qa-r2@a1", "QA"), ("review-r1-rev", "Review"), ("qa-fix-r1", "QA"),
+        ("interpret-review-r2-1", "Review"),
+    ],
+)  # fmt: skip
+def test_phase_of_verify_labels(label: str, phase: str) -> None:
+    assert engine_lifecycle.phase_of(label) == phase
+
+
+def declare(env: Env, project: Path | str, command: str) -> None:
+    entry = {"projects": {str(project): {"verify": command}}}
+    env.settings.projects_path.write_text(json.dumps(entry))
+
+
+async def test_declared_verify_command_is_a_sealed_input_and_a_frozen_arg(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    declare(env, os.path.realpath(env.repo), "make check-all")
+    task_id = await lifecycle(env)
+    task = await task_row(task_id)
+    command_file = task.run_dir / "inputs" / "verify-command"
+    assert command_file.read_text() == "make check-all"
+    assert mode(command_file) == 0o444
+    assert "make check-all" not in (task.run_dir / "inputs" / "brief.md").read_text()
+    assert "make check-all" not in (task.input_context or "")
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    await env.engine.start()
+    st = await wait_status(env.engine, task_id, *ENDED)
+    assert st["status"] == "completed", st
+    args = (await task_row(task_id)).args_dict
+    assert args["verify_command"] == str(command_file)
+    assert "make check-all" not in json.dumps(args)
+    assert not (env.repo / "projects.yaml").exists()
+
+
+async def test_undeclared_project_has_no_verify_input_or_arg(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (env.repo / "projects.yaml").write_text(  # a declaration in the target repo is not read
+        json.dumps({"projects": {os.path.realpath(env.repo): {"verify": "make in-repo"}}})
+    )
+    declare(env, "/somewhere/else", "make other")
+    task_id = await lifecycle(env)
+    task = await task_row(task_id)
+    assert not (task.run_dir / "inputs" / "verify-command").exists()
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    await env.engine.start()
+    st = await wait_status(env.engine, task_id, *ENDED)
+    assert st["status"] == "completed", st
+    assert "verify_command" not in (await task_row(task_id)).args_dict
+
+
+async def test_declaration_key_is_matched_after_resolving(env: Env, tmp_path: Path) -> None:
+    link = tmp_path / "repo-link"
+    link.symlink_to(env.repo)
+    declare(env, link, "make linked")
+    task = await task_row(await lifecycle(env))
+    assert (task.run_dir / "inputs" / "verify-command").read_text() == "make linked"
+
+
+async def test_declaration_edit_applies_to_later_submits(env: Env) -> None:
+    first = await task_row(await lifecycle(env, "Build before"))
+    declare(env, os.path.realpath(env.repo), "make later")
+    second = await task_row(await lifecycle(env, "Build after"))
+    assert not (first.run_dir / "inputs" / "verify-command").exists()
+    assert (second.run_dir / "inputs" / "verify-command").read_text() == "make later"
+
+
+async def test_single_task_gets_no_verify_input(env: Env) -> None:
+    declare(env, os.path.realpath(env.repo), "make check")
+    sub = await submit(env, "just answer")
+    task = await task_row(str(sub["task_id"]))
+    assert not (task.run_dir / "inputs" / "verify-command").exists()
+
+
 # -- the brief's tests ------------------------------------------------------------------------
 async def test_gate_answer_resumes_same_session_full_call(
     env: Env, monkeypatch: pytest.MonkeyPatch

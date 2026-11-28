@@ -22,7 +22,10 @@ from tests.workflow.test_feature_lifecycle import (
     MERGED,
     SCRIPT,
     _args,
+    _declared,
     _responses,
+    _verified,
+    _vresponses,
     _with_epoch,
 )
 
@@ -87,9 +90,50 @@ async def engine_answers(env: Env, workflow_return: dict[str, Any]) -> list[dict
     return answers
 
 
+# A declared project (verify stages): a red verify exhausting the review budget, and a reviewer
+# question after a green verify (the verify step replays, it is not run again).
+VERIFIED_AFTER = {
+    "verify-qa-r1@a1": [_verified(name="verify-qa-r1")], "qa-r1@a1": [GREEN],
+    "deploy@a1": [DEPLOYED], "merge@a1": [MERGED],
+}  # fmt: skip
+DECLARED_CASES: dict[str, tuple[str, dict[str, Any], dict[str, list[Any]], dict[str, Any]]] = {
+    "red_verify": (
+        "rounds_exhausted",
+        _declared(limits=ONE_ROUND),
+        _vresponses(**{"verify-r1": [_verified(1)]}),
+        VERIFIED_AFTER | {
+            "interpret-review-r1-1": [GO], "verify-r1@a1": [_verified()],
+            "review-r1-rev-a@a1": [APPROVE],
+        },
+    ),
+    "reviewer_question": (
+        "question",
+        _declared(),
+        _vresponses(**{"review-r1-rev-a": [APPROVE | ASKS]}),
+        VERIFIED_AFTER | {"review-r1-rev-a@a1": [APPROVE]},
+    ),
+}  # fmt: skip
+
+
 @pytest.mark.parametrize("kind", list(CASES))
 async def test_engine_answer_consumed_by_script(env: Env, kind: str) -> None:
     args, responses, after = CASES[kind]
+    await _answer_round_trip(env, kind, args, responses, after)
+
+
+@pytest.mark.parametrize("case", list(DECLARED_CASES))
+async def test_engine_answer_consumed_by_script_with_verify(env: Env, case: str) -> None:
+    kind, args, responses, after = DECLARED_CASES[case]
+    await _answer_round_trip(env, kind, args, responses, after)
+
+
+async def _answer_round_trip(
+    env: Env,
+    kind: str,
+    args: dict[str, Any],
+    responses: dict[str, list[Any]],
+    after: dict[str, list[Any]],
+) -> None:
     first = run_workflow(SCRIPT, args, responses)
     asked = first["return"]
     assert (asked["status"], asked["kind"]) == ("needs_human", kind), asked

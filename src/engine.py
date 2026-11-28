@@ -93,6 +93,10 @@ def _write_json(path: Path, value: Any) -> None:
     write_atomic(path, json.dumps(value, indent=2, ensure_ascii=False).encode(), FILE_MODE)
 
 
+def _without_projects(roles: Roles | None) -> Roles | None:
+    return None if roles is None else dataclasses.replace(roles, projects={})
+
+
 class TaskEngine:
     def __init__(
         self,
@@ -169,7 +173,8 @@ class TaskEngine:
 
     # -- hot reload ---------------------------------------------------------------------------
     async def refresh_agents(self) -> None:
-        """Reload agents and roles when their files changed (stat only when they did not).
+        """Reload agents, roles and projects.yaml when their files changed (stat only when they
+        did not).
 
         Called before each launch and wherever a caller's agent name is resolved or listed, so
         an edit applies without a restart. Both are swapped together, only after both loaded; on
@@ -193,8 +198,12 @@ class TaskEngine:
             for slug in self.agents.keys() | agents.keys()
             if self.agents.get(slug) != agents.get(slug)
         )
-        if roles != self.roles:
+        old_projects = self.roles.projects if self.roles is not None else {}
+        new_projects = roles.projects if roles is not None else {}
+        if _without_projects(roles) != _without_projects(self.roles):
             changed.append("roles.yaml")
+        if new_projects != old_projects:
+            changed.append("projects.yaml")
         self.agents, self.roles = agents, roles
         try:
             _write_json(self.settings.data_dir / "agents.json", render_agents_json(agents))

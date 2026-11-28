@@ -1227,6 +1227,26 @@ async def test_removed_agent_fails_the_queued_task_not_the_engine(env: Env) -> N
     assert await finished_argv(env, "after")  # the engine keeps launching
 
 
+async def test_reload_of_projects_yaml_follows_roles_yaml(env: Env) -> None:
+    """An invalid projects.yaml at a hot reload is handled as an invalid roles.yaml: the previous
+    registry stays; a valid edit applies and is reported as projects.yaml."""
+    await env.engine.start()
+    await finished_argv(env, "one")
+    projects = env.settings.projects_path
+    write_edit(projects, json.dumps({"projects": {"relative": {"verify": "make"}}}))
+    before = env.engine.roles
+    await finished_argv(env, "two")
+    assert env.engine.roles is before
+    (failed,) = await rows("SELECT data_json FROM events WHERE type = 'agents_reload_failed'")
+    assert "projects.yaml" in json.loads(failed["data_json"])["error"]
+    write_edit(projects, json.dumps({"projects": {"/srv/app": {"verify": "make check"}}}))
+    await finished_argv(env, "three")
+    assert env.engine.roles is not None
+    assert env.engine.roles.projects == {"/srv/app": "make check"}
+    (event,) = await rows("SELECT data_json FROM events WHERE type = 'agents_reloaded'")
+    assert json.loads(event["data_json"]) == {"changed": ["projects.yaml"]}
+
+
 async def test_reload_swaps_roles_with_agents_or_not_at_all(env: Env) -> None:
     await env.engine.start()
     await finished_argv(env, "one")

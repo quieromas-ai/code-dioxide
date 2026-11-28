@@ -17,12 +17,27 @@ All notable changes to code-dioxide. The format follows
 - Lifecycle review and QA stages (tasks first launched on this release): the result requires
   `checks: [{command, result: pass|fail, source: executed|cached|reused|not_verified,
   evidence_path?, tests_executed?}]` (an empty list is valid), and the prompts tell the stage to
-  record every test or linter result it mentions there, with the command as run. QA keeps
-  `verification`; `checks` lists every command claim. Runs keep their frozen script copy, so
-  tasks already in flight are unaffected.
+  record every test or linter result it mentions there, with the command as run. Runs keep
+  their frozen script copy, so tasks already in flight are unaffected.
+- Lifecycle QA stages (tasks first launched on this release): the result requires
+  `verification: {mode: executed|cached|reused|none, command, log_path}`, how QA obtained the
+  head's test verification (`reused` covers the verify log and any other same-sha evidence;
+  `log_path` names the source). Separate from `checks`.
 
 ### Added
 
+- Orchestrator verify stage. `<home>/projects.yaml` (optional, beside `roles.yaml`) declares one
+  `verify` command per absolute project path; it is validated and reloaded with `roles.yaml`
+  (an invalid file fails the start or keeps the last good registry at a hot reload). A lifecycle
+  task of a declared project freezes the command as `<run>/inputs/verify-command` at submit and
+  gets the lifecycle arg `verify_command` (its path) at the first launch. The workflow then runs
+  the script stage `verify-r<n>` / `verify-qa-r<n>` (`workflows/stage/verify.sh`) first in every
+  review and QA round: the log and result go to `<run>/out/evidence/<label>/`, a green result
+  for the same head on a clean tree is reused, a red one never. Any non-zero exit is red: the
+  round fails without calling the reviewers or QA and goes to a fix round (one round of the
+  budget; `rounds_exhausted` when spent). Undeclared projects, and args frozen before this
+  release, run no verify stage. The command must finish in under 10 minutes and fail on an
+  empty test selection (see docs/configuration.md).
 - `GET /api/v1/tasks/{id}/stages/{label}/result`: `paths_unreviewed` for review stages, the
   changed paths that the declared `coverage` and the stage transcript (a `+++ b/<path>` diff
   header or a Read of the file) do not show as reviewed; a file the branch added counts as

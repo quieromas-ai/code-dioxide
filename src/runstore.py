@@ -3,6 +3,7 @@
 Layout::
 
     inputs/brief.md, inputs/plan.json, inputs/answers/<k>.md   read-only (0444, dirs 0555)
+    inputs/verify-command     the project's declared verify command (projects.yaml), read-only
     superseded/plan-<n>.json  a pinned plan a fresh start retired (re-planning run)
     script/...                write-once snapshot (0444, executables 0555, dirs 0555)
     out/merge-subject.txt     written by the merge stage; out/ (0700) is the only run dir the
@@ -170,9 +171,17 @@ class RunStore:
         _mkdir(run_dir)
         return run_dir
 
-    def write_inputs(self, task_id: str, brief: str | None, pinned_plan: Any = None) -> None:
+    def write_inputs(
+        self,
+        task_id: str,
+        brief: str | None,
+        pinned_plan: Any = None,
+        verify_command: str | None = None,
+    ) -> None:
         """``brief.md`` (None: the existing one is kept) and, when given, the pinned plan as
-        ``plan.json``; the inputs directory is sealed afterwards (only the engine adds to it)."""
+        ``plan.json`` and the declared verify command verbatim as ``verify-command`` (it reaches
+        the verify script by path, never through prompt text); the inputs directory is sealed
+        afterwards (only the engine adds to it)."""
         self._ensure(task_id)
         paths = self.paths(task_id)
         _unseal(paths.inputs_dir)
@@ -182,8 +191,13 @@ class RunStore:
             if pinned_plan is not None:
                 plan = json.dumps(pinned_plan, indent=2, sort_keys=True, ensure_ascii=False)
                 write_atomic(paths.inputs_dir / "plan.json", plan.encode(), READ_ONLY)
+            if verify_command is not None:
+                write_atomic(self.verify_command_path(task_id), verify_command.encode(), READ_ONLY)
         finally:
             _seal(paths.inputs_dir)
+
+    def verify_command_path(self, task_id: str) -> Path:
+        return self.paths(task_id).inputs_dir / "verify-command"
 
     def retire_plan(self, task_id: str, n: int) -> Path | None:
         """Move a pinned ``inputs/plan.json`` that is no longer current out of ``inputs/`` (no

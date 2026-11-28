@@ -122,8 +122,8 @@ class Settings(BaseSettings):
     parent_model: str | None = None
     # `--effort` for every lifecycle parent (orchestrator) session; unset: no flag.
     parent_effort: str | None = None
-    # Model of the role-less script stages (setup, merge) of a lifecycle run; unset: the parent
-    # session's model. Frozen into the run's args at its first launch.
+    # Model of the role-less script stages (setup, merge, verify, interpret) of a lifecycle run;
+    # unset: the parent session's model. Frozen into the run's args at its first launch.
     script_model: str | None = None
     claude_home: Path = Path("~/.claude")
     default_project_dir: Path | None = None
@@ -351,6 +351,10 @@ class Settings(BaseSettings):
     @property
     def roles_path(self) -> Path:
         return self.home / "roles.yaml"
+
+    @property
+    def projects_path(self) -> Path:
+        return self.home / "projects.yaml"
 
     @property
     def runs_dir(self) -> Path:

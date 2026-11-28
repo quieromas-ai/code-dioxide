@@ -19,7 +19,9 @@ def _required(task: Task, name: str) -> str:
     return value
 
 
-def build_lifecycle_args(task: Task, settings: Settings, roles: Roles) -> dict[str, Any]:
+def build_lifecycle_args(
+    task: Task, settings: Settings, roles: Roles, *, verify_command: str | None
+) -> dict[str, Any]:
     """The lifecycle args for ``task``; pure, so equal inputs give byte-identical JSON.
 
     ``plan_gate`` is ``input_context.plan_gate is True``; ``plan_pinned`` is whether
@@ -28,6 +30,10 @@ def build_lifecycle_args(task: Task, settings: Settings, roles: Roles) -> dict[s
     ``script_model`` (the setup, merge and interpret stages' model) is present only when the user
     set it: args frozen before it existed keep running unchanged (those stages on the parent's
     model).
+    ``verify_command`` (the path of the run's ``inputs/verify-command``, given by the caller when
+    that file exists) is present only for a project declared in projects.yaml: args frozen
+    before it existed, and undeclared projects, run without a verify stage. The command itself
+    is never in the args.
     """
     context = task.input_context_dict
     args: dict[str, Any] = {
@@ -52,4 +58,6 @@ def build_lifecycle_args(task: Task, settings: Settings, roles: Roles) -> dict[s
     }
     if settings.script_model is not None:
         args["script_model"] = settings.script_model
+    if verify_command is not None:
+        args["verify_command"] = verify_command
     return args

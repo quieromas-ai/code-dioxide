@@ -1,4 +1,4 @@
-"""Tests for workflows/stage/setup.sh and merge.sh against real temp git repos."""
+"""Tests for workflows/stage/setup.sh, merge.sh and verify.sh against real temp git repos."""
 
 import json
 import os
@@ -573,6 +573,168 @@ def test_merge_usage_errors(repo: Repo) -> None:
     assert run_script(MERGE, *repo.merge_args(task)).returncode == 0
 
 
-@pytest.mark.parametrize("script", [SETUP, MERGE])
+@pytest.mark.parametrize("script", [SETUP, MERGE, STAGE_DIR / "verify.sh"])
 def test_scripts_are_executable(script: Path) -> None:
     assert os.access(script, os.X_OK)
+
+
+# ---------------------------------------------------------------- verify.sh
+
+VERIFY = STAGE_DIR / "verify.sh"
+
+
+@dataclass
+class Verify:
+    worktree: Path
+    command_file: Path
+    evidence: Path
+
+    def run(self, command: str, name: str) -> dict[str, Any]:
+        self.command_file.write_text(command)
+        return run_json(
+            VERIFY, str(self.worktree), str(self.command_file), str(self.evidence), name
+        )
+
+
+@pytest.fixture
+def verify(repo: Repo) -> Verify:
+    inputs = repo.root / "inputs"
+    inputs.mkdir()
+    return Verify(repo.path, inputs / "verify-command", repo.root / "run" / "out" / "evidence")
+
+
+def _counting(verify: Verify, tail: str) -> tuple[str, Path]:
+    counter = verify.evidence.parent / "count.txt"
+    return f"pwd >> {shlex.quote(str(counter))}; echo VERIFY-OUT; {tail}", counter
+
+
+def _runs(counter: Path) -> int:
+    return len(counter.read_text().split()) if counter.exists() else 0
+
+
+def test_verify_green_runs_in_worktree_and_writes_log_and_result(verify: Verify) -> None:
+    command, counter = _counting(verify, "echo to-stderr >&2; exit 0")
+    result = verify.run(command, "verify-r1")
+    assert result["head_sha"] == git(verify.worktree, "rev-parse", "HEAD")
+    assert (result["tree_clean"], result["command_exit_code"], result["mode"]) == (
+        True, 0, "executed"
+    )  # fmt: skip
+    assert result["command"] == command
+    assert isinstance(result["duration_s"], int) and result["duration_s"] >= 0
+    stage_dir = verify.evidence / "verify-r1"
+    assert result["log_path"] == str(stage_dir / "verify.log")
+    log = (stage_dir / "verify.log").read_text()
+    assert "VERIFY-OUT" in log and "to-stderr" in log
+    assert json.loads((stage_dir / "result.json").read_text()) == result
+    assert counter.read_text().split() == [os.path.realpath(verify.worktree)]
+    assert git(verify.worktree, "status", "--porcelain", "--ignored") == ""
+
+
+@pytest.mark.parametrize("code", [1, 2, 5, 127])
+def test_verify_any_nonzero_command_exit_is_red_and_the_script_exits_zero(
+    verify: Verify, code: int
+) -> None:
+    result = verify.run(f"echo out; exit {code}", "verify-r1")
+    assert (result["command_exit_code"], result["mode"]) == (code, "executed")
+
+
+def test_verify_same_head_green_on_clean_tree_is_reused(verify: Verify, repo: Repo) -> None:
+    command, counter = _counting(verify, "exit 0")
+    first = verify.run(command, "verify-r1")
+    second = verify.run(command, "verify-qa-r1")
+    assert second["mode"] == "reused" and _runs(counter) == 1
+    assert {k: v for k, v in second.items() if k != "mode"} == {
+        k: v for k, v in first.items() if k != "mode"
+    }
+    assert second["log_path"] == first["log_path"]  # the log of the run that executed
+    reused_file = verify.evidence / "verify-qa-r1" / "result.json"
+    assert json.loads(reused_file.read_text()) == second
+    commit_file(repo.path, "b.txt", "two\n")
+    third = verify.run(command, "verify-r2")
+    assert third["mode"] == "executed" and third["head_sha"] != first["head_sha"]
+    assert _runs(counter) == 2
+
+
+def test_verify_rerun_under_the_same_name_reuses_and_keeps_the_executed_record(
+    verify: Verify,
+) -> None:
+    command, counter = _counting(verify, "exit 0")
+    first = verify.run(command, "verify-r1")
+    again = verify.run(command, "verify-r1")
+    assert again["mode"] == "reused" and _runs(counter) == 1
+    stored = json.loads((verify.evidence / "verify-r1" / "result.json").read_text())
+    assert stored == first  # still the executed record, so later stages can reuse it
+    assert verify.run(command, "verify-qa-r1")["mode"] == "reused" and _runs(counter) == 1
+
+
+def test_verify_red_result_is_never_reused(verify: Verify) -> None:
+    command, counter = _counting(verify, "exit 1")
+    first = verify.run(command, "verify-r1")
+    second = verify.run(command, "verify-r2")
+    assert (first["mode"], second["mode"]) == ("executed", "executed")
+    assert second["command_exit_code"] == 1 and _runs(counter) == 2
+
+
+def test_verify_dirty_tree_is_recorded_not_red_and_never_reused(verify: Verify) -> None:
+    (verify.worktree / "a.txt").write_text("changed\n")
+    command, counter = _counting(verify, "exit 0")
+    first = verify.run(command, "verify-r1")
+    assert (first["tree_clean"], first["command_exit_code"]) == (False, 0)
+    second = verify.run(command, "verify-r2")
+    assert second["mode"] == "executed" and _runs(counter) == 2
+
+
+def test_verify_tree_clean_is_measured_before_the_command(verify: Verify) -> None:
+    result = verify.run("echo junk > untracked.txt", "verify-r1")
+    assert result["tree_clean"] is True
+
+
+def test_verify_rerun_of_a_stage_dir_drops_its_old_result_first(verify: Verify, repo: Repo) -> None:
+    """A red rerun under the same name replaces the old green result: no stale green is left
+    beside a log that no longer belongs to it."""
+    verify.run("exit 0", "verify-r1")
+    commit_file(repo.path, "b.txt", "two\n")
+    red = verify.run("exit 3", "verify-r1")
+    stored = json.loads((verify.evidence / "verify-r1" / "result.json").read_text())
+    assert stored == red and stored["command_exit_code"] == 3
+
+
+def test_verify_command_text_is_json_escaped(verify: Verify) -> None:
+    command = "printf '%s\\n' \"a\\\"b\" 'tab\there'\necho second-line"
+    result = verify.run(command, "verify-r1")
+    assert result["command"] == command and result["command_exit_code"] == 0
+    assert "second-line" in Path(result["log_path"]).read_text()
+
+
+def test_verify_without_name_uses_a_fresh_numbered_dir(verify: Verify) -> None:
+    verify.command_file.write_text("exit 1")
+    args = (str(verify.worktree), str(verify.command_file), str(verify.evidence))
+    first = run_json(VERIFY, *args)
+    second = run_json(VERIFY, *args)
+    assert Path(first["log_path"]).parent != Path(second["log_path"]).parent
+    for result in (first, second):
+        assert Path(result["log_path"]).parent.parent == verify.evidence
+
+
+def test_verify_usage_errors_fail_the_stage(verify: Verify, tmp_path: Path) -> None:
+    ev = str(verify.evidence)
+    wt = str(verify.worktree)
+    missing = run_script(VERIFY, wt, str(tmp_path / "nope"), ev, "verify-r1")
+    assert missing.returncode == 2 and "command" in missing.stderr
+    verify.command_file.write_text("  \n")
+    empty = run_script(VERIFY, wt, str(verify.command_file), ev, "verify-r1")
+    assert empty.returncode == 2 and "empty" in empty.stderr
+    verify.command_file.write_text("exit 0")
+    relative = run_script(VERIFY, "wt", str(verify.command_file), ev, "verify-r1")
+    assert relative.returncode == 2 and "absolute" in relative.stderr
+    bad_name = run_script(VERIFY, wt, str(verify.command_file), ev, "../x")
+    assert bad_name.returncode == 2
+    not_git = run_script(VERIFY, str(tmp_path), str(verify.command_file), ev, "verify-r1")
+    assert not_git.returncode != 0
+    assert run_script(VERIFY, wt).returncode == 2
+
+
+def test_verify_names_no_runner() -> None:
+    text = VERIFY.read_text(encoding="utf-8").lower()
+    for name in ("gradle", "pytest", "--rerun-tasks"):
+        assert name not in text, name

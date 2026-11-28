@@ -97,9 +97,14 @@ async def submit(
     row.update(priority=priority, max_retries=max_retries)
     task_id = row["id"]
     # Inputs first: once the row commits the scheduler may launch the task at any moment.
-    pinned = context.get("approved_plan") if row["kind"] == KIND_LIFECYCLE else None
+    lifecycle = row["kind"] == KIND_LIFECYCLE
+    pinned = context.get("approved_plan") if lifecycle else None
+    # Resolved once, here: an edit of projects.yaml applies to tasks submitted after it.
+    roles = engine.roles
+    verify = roles.projects.get(row["cwd"]) if lifecycle and roles is not None else None
     try:
-        engine.runstore.write_inputs(task_id, render_brief(description, context), pinned)
+        brief = render_brief(description, context)
+        engine.runstore.write_inputs(task_id, brief, pinned, verify_command=verify)
     except Exception as exc:
         engine.runstore.remove(task_id)
         error = f"could not write the task inputs: {type(exc).__name__}: {exc}"

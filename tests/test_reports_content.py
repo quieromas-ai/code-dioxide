@@ -522,7 +522,9 @@ async def test_qa_stage_claims_are_checked(reports: Env, tmp_path: Path) -> None
     assert [f["reason"] for f in found] == ["no_matching_command"]  # type: ignore[index]
 
 
-@pytest.mark.parametrize("case", ["no_checks", "malformed", "pruned", "implement"])
+@pytest.mark.parametrize(
+    "case", ["no_checks", "malformed", "pruned", "implement", "verify-r1", "verify-qa-r1@a1"]
+)
 async def test_claims_not_knowable_are_null(reports: Env, tmp_path: Path, case: str) -> None:
     result = {**NO_CHECKS, "checks": [CLAIM]}
     label, phase = (REVIEW, "Review")
@@ -532,6 +534,8 @@ async def test_claims_not_knowable_are_null(reports: Env, tmp_path: Path, case: 
         result = {**NO_CHECKS, "checks": "none"}
     elif case == "implement":
         label, phase = ("implement", "Implement")  # not a review or QA stage
+    elif case.startswith("verify-"):  # the verify script stages run in the Review / QA phases
+        label, phase = (case, "QA" if "-qa-" in case else "Review")
     await plant_review(reports, tmp_path, result, UNIT, label, phase)
     if case == "pruned":
         reports.engine.runstore.step_copy_path("r1", REVIEW).unlink()

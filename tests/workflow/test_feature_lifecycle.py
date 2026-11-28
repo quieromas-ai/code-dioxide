@@ -26,12 +26,14 @@ APPROVE = {"verdict": "approve", "findings": [], "coverage": COVERAGE, "checks":
 CHANGES = {
     "verdict": "changes", "findings": ["rename foo"], "coverage": COVERAGE, "checks": []
 }  # fmt: skip
+UNVERIFIED = {"mode": "none", "command": "", "log_path": ""}
 GREEN = {
-    "gate": "green", "failures": [], "evidence": "all passed", "head_sha": "h-qa", "checks": []
+    "gate": "green", "failures": [], "evidence": "all passed", "head_sha": "h-qa", "checks": [],
+    "verification": UNVERIFIED,
 }  # fmt: skip
 RED = {
     "gate": "red", "failures": ["test_bar fails"], "evidence": "1 failed", "head_sha": "h-x",
-    "checks": [],
+    "checks": [], "verification": UNVERIFIED,
 }  # fmt: skip
 DEPLOYED = {"deployed": True, "health_checks": ["health ok"]}
 MERGED = {"merge_sha": "m1", "already_merged": False, "exit_code": 0}
@@ -171,7 +173,9 @@ def test_happy_path_order() -> None:
 
 
 def _is_script_stage(stage_label: str) -> bool:
-    return stage_label.split("@")[0] in ("setup", "merge") or stage_label.startswith("interpret-")
+    return stage_label.split("@")[0] in ("setup", "merge") or stage_label.startswith(
+        ("interpret-", "verify-")
+    )
 
 
 def _assert_script_stages_role_less(out: dict[str, Any]) -> None:
@@ -1094,3 +1098,248 @@ def test_interpret_on_every_gate_kind() -> None:
     )
     assert (merge["return"]["status"], merge["return"]["stage"]) == ("needs_human", "merge")
     assert "agentType" not in _call(merge, "interpret-merge-1")["optionKeys"]
+
+
+# -- verify: the orchestrator-run verify stage of a project declared in projects.yaml ----------
+VERIFY_FILE = f"{RUN_DIR}/inputs/verify-command"
+EVIDENCE = f"{RUN_DIR}/out/evidence"
+SHA = "a" * 40
+
+
+def _verified(
+    code: int = 0, *, name: str = "verify-r1", clean: bool = True, mode: str = "executed"
+) -> dict[str, Any]:
+    return {
+        "head_sha": SHA, "tree_clean": clean, "command": "make check", "command_exit_code": code,
+        "log_path": f"{EVIDENCE}/{name}/verify.log", "duration_s": 3, "mode": mode,
+        "exit_code": 0,
+    }  # fmt: skip
+
+
+def _declared(**over: Any) -> dict[str, Any]:
+    return _args(verify_command=VERIFY_FILE, **over)
+
+
+def _vresponses(**over: list[Any]) -> dict[str, list[Any]]:
+    base = _responses(
+        **{"verify-r1": [_verified()], "verify-qa-r1": [_verified(name="verify-qa-r1")]}
+    )
+    base.update(over)
+    return base
+
+
+TODAY = ["plan", "setup", "implement", "review-r1-rev-a", "qa-r1", "deploy", "merge"]
+
+
+def test_undeclared_project_runs_no_verify_stage() -> None:
+    out = _run(_args(), _vresponses())
+    assert _labels(out) == TODAY
+    assert out["return"]["status"] == "completed"
+    for label in ("review-r1-rev-a", "qa-r1"):
+        prompt = _call(out, label)["prompt"]
+        assert "Verify evidence" not in prompt and "verify.sh" not in prompt, label
+        assert "result.json" not in prompt, label
+
+
+def test_declared_project_verifies_before_every_review_and_qa_round() -> None:
+    out = _run(_declared(), _vresponses())
+    assert _labels(out) == [
+        "plan", "setup", "implement", "verify-r1", "review-r1-rev-a", "verify-qa-r1", "qa-r1",
+        "deploy", "merge",
+    ]  # fmt: skip
+    assert out["return"]["status"] == "completed"
+    _assert_script_stages_role_less(out)
+    for label, phase in (("verify-r1", "Review"), ("verify-qa-r1", "QA")):
+        call = _call(out, label)
+        assert call["phase"] == phase and call["schema"] is not None
+        assert "model" not in call["optionKeys"]
+        prompt = call["prompt"]
+        assert (
+            f"bash '{RUN_DIR}/script/stage/verify.sh' '{WORKTREE}' '{VERIFY_FILE}' '{EVIDENCE}' "
+            f"'{label}'" in prompt
+        )
+        assert "600000" in prompt and "makes no decision of its own" in prompt
+        assert "add the thing" not in prompt and "Approved plan" not in prompt
+
+
+def test_verify_runs_on_the_script_model() -> None:
+    out = _run(_declared(script_model="haiku"), _vresponses())
+    for label in ("verify-r1", "verify-qa-r1"):
+        assert _call(out, label)["model"] == "haiku"
+
+
+def test_verify_schema_requires_mode_so_the_prompt_never_says_undefined() -> None:
+    schema = _call(_run(_declared(), _vresponses()), "verify-r1")["schema"]
+    assert "mode" in schema["required"]
+    jsonschema.validate(_verified(), schema)
+    without = {k: v for k, v in _verified().items() if k != "mode"}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(without, schema)
+
+
+def test_review_and_qa_prompts_name_the_verify_evidence_of_their_round() -> None:
+    plain = _run(_args(), _vresponses())
+    out = _run(_declared(), _vresponses())
+    review = _call(out, "review-r1-rev-a")["prompt"]
+    assert f"{EVIDENCE}/verify-r1/verify.log" in review
+    assert f"{EVIDENCE}/verify-r1/result.json" in review and SHA in review
+    assert "not evidence" not in review
+    note = [s for s in review.split("\n\n") if "Verify evidence" in s]
+    assert len(note) == 1  # one added section; the undeclared prompt is the rest, unchanged
+    assert review.replace("\n\n" + note[0], "") == _call(plain, "review-r1-rev-a")["prompt"]
+    qa = _call(out, "qa-r1")["prompt"]
+    assert f"{EVIDENCE}/verify-qa-r1/verify.log" in qa
+    assert f"{EVIDENCE}/verify-qa-r1/result.json" in qa
+    assert "verification.mode" in qa and "same head" in qa
+
+
+def test_dirty_tree_verify_log_is_not_evidence_for_the_head() -> None:
+    out = _run(_declared(), _vresponses(**{"verify-r1": [_verified(clean=False)]}))
+    assert out["return"]["status"] == "completed"  # a dirty tree is not red by itself
+    assert "not evidence for head" in _call(out, "review-r1-rev-a")["prompt"]
+
+
+def test_reused_verify_names_the_log_of_the_run_that_executed() -> None:
+    reused = _verified(name="verify-r1", mode="reused")
+    out = _run(_declared(), _vresponses(**{"verify-qa-r1": [reused]}))
+    qa = _call(out, "qa-r1")["prompt"]
+    assert f"{EVIDENCE}/verify-r1/verify.log" in qa  # the log from the result
+    assert f"{EVIDENCE}/verify-qa-r1/result.json" in qa  # the result file from the label
+
+
+@pytest.mark.parametrize("code", [1, 5])
+def test_red_verify_skips_the_reviewers_and_goes_to_a_fix_round(code: int) -> None:
+    responses = _vresponses(
+        **{
+            "verify-r1": [_verified(code)], "fix-r1": [FIX],
+            "verify-r2": [_verified(name="verify-r2")], "review-r2-rev-a": [APPROVE],
+        }
+    )  # fmt: skip
+    out = _run(_declared(), responses)
+    assert _labels(out)[2:7] == ["implement", "verify-r1", "fix-r1", "verify-r2", "review-r2-rev-a"]
+    assert "review-r1-rev-a" not in _labels(out)
+    fix = _call(out, "fix-r1")
+    assert fix["agentType"] == "eng"
+    assert f"`make check` exited {code}" in fix["prompt"]
+    assert f"{EVIDENCE}/verify-r1/verify.log" in fix["prompt"]
+    assert out["return"]["status"] == "completed"
+
+
+def test_red_verify_uses_the_round_budget_and_ends_in_rounds_exhausted() -> None:
+    responses = _vresponses(
+        **{
+            "verify-r1": [_verified(1)],
+            "fix-r1": [FIX],
+            "verify-r2": [_verified(2, name="verify-r2")],
+        }
+    )
+    out = _run(_declared(limits={"review_rounds": 2, "qa_rounds": 3}), responses)
+    assert _labels(out) == ["plan", "setup", "implement", "verify-r1", "fix-r1", "verify-r2"]
+    ret = out["return"]
+    assert (ret["status"], ret["kind"], ret["stage"]) == (
+        "needs_human", "rounds_exhausted", "review-r2"
+    )  # fmt: skip
+    assert "`make check` exited 2" in ret["question"]
+    assert f"{EVIDENCE}/verify-r2/verify.log" in ret["question"]
+
+
+def test_rounds_exhausted_continue_after_red_verify_verifies_again() -> None:
+    first = _vresponses(**{"verify-r1": [_verified(1)]})
+    asked = _run(_declared(limits={"review_rounds": 1, "qa_rounds": 3}), first)
+    assert asked["return"]["stage"] == "review-r1"
+    answers = [{"k": 1, "label": "review-r1", "mode": "after"}]
+    go = {"action": "continue", "extra_rounds": 0, "guidance": ""}
+    after = _with_epoch(_vresponses(), 1, skip=("plan", "setup", "implement")) | first
+    after["interpret-review-r1-1"] = [go]
+    out = _run(_declared(limits={"review_rounds": 1, "qa_rounds": 3}, answers=answers), after)
+    assert _labels(out)[3:7] == [
+        "verify-r1", "interpret-review-r1-1", "verify-r1@a1", "review-r1-rev-a@a1"
+    ]  # fmt: skip
+    assert out["return"]["status"] == "completed"
+    assert out["calls"][:4] == asked["calls"]
+
+
+def test_red_verify_in_the_qa_loop_skips_the_qa_agent() -> None:
+    responses = _vresponses(
+        **{
+            "verify-qa-r1": [_verified(1, name="verify-qa-r1")], "qa-fix-r1": [FIX],
+            "verify-qa-r2": [_verified(name="verify-qa-r2")], "qa-r2": [GREEN],
+        }
+    )  # fmt: skip
+    out = _run(_declared(), responses)
+    assert _labels(out)[4:] == [
+        "review-r1-rev-a", "verify-qa-r1", "qa-fix-r1", "verify-qa-r2", "qa-r2", "deploy", "merge",
+    ]  # fmt: skip
+    assert "qa-r1" not in _labels(out)
+    assert f"{EVIDENCE}/verify-qa-r1/verify.log" in _call(out, "qa-fix-r1")["prompt"]
+    assert out["return"]["status"] == "completed"
+
+
+def test_merge_blocked_requalification_verifies_again() -> None:
+    go = {"action": "continue", "extra_rounds": 0, "guidance": ""}
+    responses = _vresponses(merge=[BLOCKED]) | {
+        "interpret-merge-1": [go], "verify-qa-r1@a1": [_verified(name="verify-qa-r1")],
+        "qa-r1@a1": [GREEN], "merge@a1": [MERGED],
+    }  # fmt: skip
+    answers = [{"k": 1, "label": "merge", "mode": "after"}]
+    out = _run(_declared(answers=answers), responses)
+    assert _labels(out)[-4:] == ["interpret-merge-1", "verify-qa-r1@a1", "qa-r1@a1", "merge@a1"]
+    assert out["return"]["status"] == "completed"
+
+
+def test_reviewer_question_reruns_the_reviewers_not_the_verify_stage() -> None:
+    asks = {"needs_human": {"question": "Keep the public name?"}}
+    first = _vresponses(**{"review-r1-rev-a": [APPROVE | asks]})
+    asked = _run(_declared(), first)
+    assert (asked["return"]["status"], asked["return"]["stage"]) == (
+        "needs_human",
+        "review-r1-rev-a",
+    )
+    answers = [{"k": 1, "label": "review-r1-rev-a", "mode": "rerun"}]
+    after = first | {
+        "review-r1-rev-a@a1": [APPROVE], "verify-qa-r1@a1": [_verified(name="verify-qa-r1")],
+        "qa-r1@a1": [GREEN], "deploy@a1": [DEPLOYED], "merge@a1": [MERGED],
+    }  # fmt: skip
+    out = _run(_declared(answers=answers), after)
+    assert _labels(out)[3:6] == ["verify-r1", "review-r1-rev-a@a1", "verify-qa-r1@a1"]
+    assert out["calls"][3] == asked["calls"][3]
+    assert out["return"]["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"exit_code": 2, "error": "verify.sh: usage", "head_sha": ""},
+        {"head_sha": SHA, "command_exit_code": 0, "log_path": "/x"},  # no exit_code
+        {"head_sha": SHA, "log_path": "/x", "exit_code": 0},  # no command_exit_code
+        {"head_sha": SHA, "command_exit_code": 0, "log_path": "", "exit_code": 0},
+    ],
+)
+def test_verify_script_failure_is_a_stage_failure(result: dict[str, Any]) -> None:
+    out = _run(_declared(), _vresponses(**{"verify-r1": [result]}))
+    assert (out["return"]["status"], out["return"]["stage"]) == ("stage_failed", "verify-r1")
+    assert "review-r1-rev-a" not in _labels(out)
+
+
+def test_qa_schema_requires_verification() -> None:
+    schema = _call(_run(_args(), _vresponses()), "qa-r1")["schema"]
+    assert "verification" in schema["required"]
+    sample = GREEN | {"head_sha": SHA}
+    without = {k: v for k, v in sample.items() if k != "verification"}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(without, schema)
+    for mode in ("executed", "cached", "reused", "none"):
+        jsonschema.validate(sample | {"verification": UNVERIFIED | {"mode": mode}}, schema)
+    for bad in (UNVERIFIED | {"mode": "fresh"}, {"mode": "none", "command": ""}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(sample | {"verification": bad}, schema)
+    qa = _call(_run(_args(), _vresponses()), "qa-r1")["prompt"]
+    assert "verification" in qa and "none" in qa
+
+
+def test_verify_prompts_name_no_runner() -> None:
+    out = _run(_declared(), _vresponses())
+    for call in out["calls"]:
+        low = call["prompt"].lower()
+        for name in ("gradle", "pytest", "--rerun-tasks"):
+            assert name not in low, (call["label"], name)

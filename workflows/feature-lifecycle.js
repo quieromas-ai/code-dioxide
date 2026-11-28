@@ -109,6 +109,17 @@ const REVIEW_SCHEMA = {
   required: ["verdict", "findings", "coverage", "checks"],
 };
 
+// How QA obtained its test verification of the head; separate from `checks` (every claim).
+const VERIFICATION = {
+  type: "object",
+  properties: {
+    mode: { enum: ["executed", "cached", "reused", "none"] },
+    command: { type: "string" },
+    log_path: { type: "string" },
+  },
+  required: ["mode", "command", "log_path"],
+};
+
 const QA_SCHEMA = {
   type: "object",
   properties: {
@@ -117,9 +128,28 @@ const QA_SCHEMA = {
     evidence: { type: "string" },
     head_sha: FULL_SHA,
     checks: CHECKS,
+    verification: VERIFICATION,
     needs_human: QUESTION,
   },
-  required: ["gate", "failures", "evidence", "head_sha", "checks"],
+  required: ["gate", "failures", "evidence", "head_sha", "checks", "verification"],
+};
+
+// verify.sh's result (workflows/stage/verify.sh). command_exit_code != 0 is a red check, not a
+// stage failure; exit_code (the script's own status) != 0 is a stage failure.
+const VERIFY_SCHEMA = {
+  type: "object",
+  properties: {
+    head_sha: { type: "string" },
+    tree_clean: { type: "boolean" },
+    command: { type: "string" },
+    command_exit_code: { type: "integer" },
+    log_path: { type: "string" },
+    duration_s: { type: "number" },
+    mode: { enum: ["executed", "reused"] },
+    exit_code: { type: "integer" },
+    error: { type: "string" },
+  },
+  required: ["head_sha", "command_exit_code", "log_path", "mode", "exit_code"],
 };
 
 const DEPLOY_SCHEMA = {
@@ -162,6 +192,10 @@ const BRIEF = `${INPUTS}/brief.md`;
 const PINNED_PLAN = `${INPUTS}/plan.json`;
 const STAGE_SCRIPTS = `${A.run_dir}/script/stage`;
 const SUBJECT_FILE = `${A.run_dir}/out/merge-subject.txt`; // out/ is the run's only writable dir
+const EVIDENCE = `${A.run_dir}/out/evidence`;
+// Only for a project declared in the dioxide home's projects.yaml: the read-only file holding its
+// verify command. Absent (undeclared, or args frozen before it existed): no verify stage at all.
+const VERIFY_COMMAND = A.verify_command || null;
 const ANSWERS = A.answers || [];
 
 let epoch = 0; // k of the last consumed answer; labels after it carry "@a{k}"
@@ -257,7 +291,7 @@ function preamble() {
   ].join("\n");
 }
 
-// Only for agent stages that do judgement work; script stages (setup, merge) never get it.
+// Only for agent stages that do judgement work; script stages (setup, verify, merge) never get it.
 function guidanceSection() {
   if (guidance.length === 0) return "";
   return "Human guidance so far (oldest first):\n" + guidance.map((g) => `- ${g}`).join("\n");
@@ -323,6 +357,55 @@ function setupPrompt() {
   );
 }
 
+// Ruling: the declared command must finish in under 10 minutes; 600000 ms is the Bash tool's
+// documented per-call maximum (its default is shorter and would move the command to the
+// background).
+function verifyPrompt(base) {
+  return prompt(
+    "Stage: verify. Run exactly this command and nothing else, in the foreground, with the " +
+      "Bash tool timeout set to 600000 (milliseconds), and wait for it to finish:\n" +
+      command("verify.sh", A.worktree, VERIFY_COMMAND, EVIDENCE, base) +
+      "\n" +
+      SCRIPT_RESULT,
+  );
+}
+
+// The open item of a red verify: the command, its exit code and its log.
+function verifyItems(verified) {
+  return [
+    `The project's verify command \`${verified.command}\` exited ` +
+      `${verified.command_exit_code} at head ${verified.head_sha}; its log is ` +
+      `${verified.log_path}. Make it pass.`,
+  ];
+}
+
+// The green verify of this round as evidence for the review or QA stage. The result file is
+// named from the label, the log from the (cached) result: a reused result names the log of the
+// run that executed.
+function verifySection(base, verified, reuse) {
+  if (!verified) return "";
+  const dirty =
+    verified.tree_clean === true
+      ? ""
+      : " The worktree had uncommitted changes when it ran, so this log is not evidence for " +
+        `head ${verified.head_sha}.`;
+  return (
+    "Verify evidence: the workflow ran the project's declared verify command " +
+    `\`${verified.command}\` for head ${verified.head_sha}; it exited 0 (${verified.mode}). ` +
+    `Result: ${EVIDENCE}/${base}/result.json. Log: ${verified.log_path}.` +
+    dirty +
+    " " +
+    reuse
+  );
+}
+
+const REVIEW_REUSE =
+  "You may reuse it (source reused, evidence_path the log), accept a cached result or run it " +
+  "again; say which in checks.";
+const QA_REUSE =
+  "You may reuse it or other evidence for the same head sha (the engineer's or a reviewer's), " +
+  "accept a cached result or run it again; record which in verification.mode.";
+
 function implementPrompt(plan) {
   return prompt(
     "Stage: implement. Ground truth first: run " +
@@ -360,7 +443,7 @@ const CLAIMS =
   "Fix the invocation and re-run, or record the check as not_verified. Not re-running tests " +
   "is acceptable when you say so.";
 
-function reviewPrompt(plan) {
+function reviewPrompt(plan, verifyNote = "") {
   return prompt(
     `Stage: review. List the changed paths with \`git -C ${sh(A.worktree)} diff --name-only ` +
       `${sh(`${A.base_branch}...${A.branch}`)}\` and review the change \`git -C ` +
@@ -371,20 +454,31 @@ function reviewPrompt(plan) {
       "path in --stat output is not a review of it: open its diff or read the file. A generated " +
       "file may be skipped with a reason. Do not modify files or commits. " + CLAIMS + " Return " +
       "approve, or changes with concrete findings, the coverage and the checks.",
+    verifyNote,
     planSection(plan),
     guidanceSection(),
   );
 }
 
-function qaPrompt(plan, stageLabel) {
+// Shared by every QA prompt: how the verification of the head was obtained.
+const VERIFICATION_RULE =
+  "In verification, record how the head's test verification was obtained: mode executed when " +
+  "you ran it in this session, cached when you ran it but the tool reported up-to-date work, " +
+  "reused when you took the result of the same head sha from a log or another stage's " +
+  "evidence (log_path names that file), none when no test command was run or reused; command " +
+  "is the command (empty for none) and log_path its log (empty when there is none).";
+
+function qaPrompt(plan, stageLabel, verifyNote = "") {
   return prompt(
     `Stage: QA. Verify branch ${A.branch} in the worktree against the acceptance criteria of ` +
       `the task in ${BRIEF} and the plan. Do not modify files or commits, with one exception: ` +
       `create the directory ${A.run_dir}/out/evidence/${stageLabel}/ and save every evidence ` +
       "file (screenshots, logs) there; it is the only place you may write. " + CLAIMS + " " +
+      VERIFICATION_RULE + " " +
       "Return green or red with the failures, your evidence with the paths of those files, the " +
-      "checks, and the head sha " +
+      "checks, the verification, and the head sha " +
       `you verified (the full sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`).`,
+    verifyNote,
     planSection(plan),
     guidanceSection(),
   );
@@ -442,7 +536,7 @@ function interpretPrompt(askLabel, kind, question, k) {
 
 // One agent stage. A stage that asked a human before is re-run with the answer path(s) appended
 // to its unchanged prompt, under the new epoch's label; that is the only intended cache miss.
-// Script stages (setup, merge) pass `asks: false`: their result is checked by the caller.
+// Script stages (setup, verify, merge) pass `asks: false`: their result is checked by the caller.
 // A null agentType leaves it out of the options: the runtime's default agent runs the stage.
 // A null model leaves it out too (the agent's or the session's model).
 async function stage(
@@ -560,13 +654,13 @@ async function planStage() {
 // the new epoch. Only calls before the first changed call replay from cache: reviewers listed
 // before the asking one replay; the asking one and those listed after it run live again (their
 // prompts are unchanged, so this costs a re-run but changes nothing else).
-async function reviewRound(n, plan) {
+async function reviewRound(n, plan, verifyNote) {
   const bases = ROLES.reviewers.map((slug) => `review-r${n}-${slug}`);
   const answered = takeReruns(bases);
   const labels = bases.map(label);
   const verdicts = await parallel(
     ROLES.reviewers.map((slug, i) => () => {
-      const text = [reviewPrompt(plan), answersSection(answered[i])].filter((s) => s);
+      const text = [reviewPrompt(plan, verifyNote), answersSection(answered[i])].filter((s) => s);
       return agent(text.join("\n\n"), {
         label: labels[i],
         phase: "Review",
@@ -623,13 +717,41 @@ async function rounds({ name, phaseTitle, configured, check, fixKind, fixBase })
   }
 }
 
+// The verify stage of a declared project, first in every review and QA check. A script stage:
+// a non-zero script exit or a missing result is a stage failure; a red command is returned for
+// the caller to fail the check with. null when the project declares no verify command.
+async function verifyStage(base, phaseTitle) {
+  if (!VERIFY_COMMAND) return null;
+  const verified = await stage(
+    base,
+    SCRIPT_AGENT,
+    phaseTitle,
+    VERIFY_SCHEMA,
+    () => verifyPrompt(base),
+    { asks: false, model: SCRIPT_MODEL },
+  );
+  const stageLabel = label(base);
+  scriptExit(stageLabel, verified);
+  const ok = Number.isInteger(verified.command_exit_code) && Boolean(verified.log_path);
+  scriptFailed(stageLabel, verified, ok);
+  return verified;
+}
+
+function isRed(verified) {
+  return verified !== null && verified.command_exit_code !== 0;
+}
+
 function reviewLoop(plan) {
   return rounds({
     name: "review",
     phaseTitle: "Review",
     configured: A.limits.review_rounds,
+    // A red verify fails the round without calling the reviewers; rounds() then runs the fix.
     check: async (n) => {
-      const round = await reviewRound(n, plan);
+      const base = `verify-r${n}`;
+      const verified = await verifyStage(base, "Review");
+      if (isRed(verified)) return { passed: false, items: verifyItems(verified) };
+      const round = await reviewRound(n, plan, verifySection(base, verified, REVIEW_REUSE));
       return { passed: round.approved, items: round.findings };
     },
     fixKind: (items) => fixPrompt("review", plan, items),
@@ -643,9 +765,13 @@ function qaLoop(plan) {
     phaseTitle: "QA",
     configured: A.limits.qa_rounds,
     check: async (n) => {
+      const verifyBase = `verify-qa-r${n}`;
+      const verified = await verifyStage(verifyBase, "QA");
+      if (isRed(verified)) return { passed: false, items: verifyItems(verified) };
+      const note = verifySection(verifyBase, verified, QA_REUSE);
       // The prompt names the epoch-free label, so a re-run's prompt stays unchanged.
       const base = `qa-r${n}`;
-      const qa = await stage(base, ROLES.qa, "QA", QA_SCHEMA, () => qaPrompt(plan, base));
+      const qa = await stage(base, ROLES.qa, "QA", QA_SCHEMA, () => qaPrompt(plan, base, note));
       return { passed: qa.gate === "green", items: qa.failures, head: qa.head_sha };
     },
     fixKind: (items) => fixPrompt("QA", plan, items),
