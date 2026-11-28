@@ -1,6 +1,6 @@
 [project]
 name = "code-dioxide"
-version = "0.2.0"
+dynamic = ["version"]
 description = "MCP server that runs delegated work as headless Claude Code workflow sessions"
 readme = "README.md"
 license = { text = "MIT" }
@@ -49,6 +49,9 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src", "cli"]

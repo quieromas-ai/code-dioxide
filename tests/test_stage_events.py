@@ -114,8 +114,10 @@ def test_script_stage_events_carry_the_workflow_subagent_label() -> None:
 
 
 def test_role_stage_events_keep_the_role_slug() -> None:
-    (event,) = engine_lifecycle.stage_events(_step("running"), None, WRITTEN | {"built_in": False})
-    assert event[1]["agent_type"] == "dx-impl"
+    (event,) = engine_lifecycle.stage_events(
+        _step("running"), None, WRITTEN | {"built_in": False, "agent_type": "role-impl"}
+    )
+    assert event[1]["agent_type"] == "role-impl"
 
 
 async def _written(
@@ -133,19 +135,19 @@ async def _written(
 async def test_role_stage_meta_fills_row_and_events_when_progress_lacks_numbers(env: Env) -> None:
     task_id = await lifecycle(env)
     step = _step("running")
-    written, row = await _written(task_id, step, [], StageMeta("dx-impl", "meta-model", False))
-    assert (written["agent_type"], written["model"]) == ("dx-impl", "meta-model")
+    written, row = await _written(task_id, step, [], StageMeta("role-impl", "meta-model", False))
+    assert (written["agent_type"], written["model"]) == ("role-impl", "meta-model")
     (event,) = engine_lifecycle.stage_events(step, row, written)
-    assert (event[1]["agent_type"], event[1]["model"]) == ("dx-impl", "meta-model")
+    assert (event[1]["agent_type"], event[1]["model"]) == ("role-impl", "meta-model")
     (stored,) = await rows("SELECT agent_type, model FROM steps WHERE label = 'implement'")
-    assert (stored["agent_type"], stored["model"]) == ("dx-impl", "meta-model")
+    assert (stored["agent_type"], stored["model"]) == ("role-impl", "meta-model")
 
 
 async def test_progress_numbers_win_over_meta(env: Env) -> None:
     task_id = await lifecycle(env)
     step = _step("running")
     entry = {"label": "implement", "agentType": "from-progress", "model": "progress-model"}
-    written, _ = await _written(task_id, step, [entry], StageMeta("dx-impl", "meta-model", False))
+    written, _ = await _written(task_id, step, [entry], StageMeta("role-impl", "meta-model", False))
     assert (written["agent_type"], written["model"]) == ("from-progress", "progress-model")
     (stored,) = await rows("SELECT agent_type, model FROM steps WHERE label = 'implement'")
     assert (stored["agent_type"], stored["model"]) == ("from-progress", "progress-model")

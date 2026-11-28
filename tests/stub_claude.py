@@ -300,11 +300,11 @@ STUB_MODEL = "claude-stub-1"
 
 def stage_identity(label: str) -> tuple[str | None, str]:
     """``(role slug, model)`` of a stub stage: the script stages of feature-lifecycle.js (setup,
-    merge, interpret, verify) have no role; any other stage runs ``dx-<label>`` (the label's
+    merge, interpret, verify) have no role; any other stage runs ``role-<label>`` (the label's
     base, without ``@aN``)."""
     if _SCRIPT_STAGE.match(label):
         return None, STUB_MODEL
-    return "dx-" + label.split("@")[0], STUB_MODEL
+    return "role-" + label.split("@")[0], STUB_MODEL
 
 
 class Run:

@@ -913,13 +913,13 @@ async def test_stage_events_carry_agent_and_model_script_stages_labelled(
     assert {"plan", "implement", "review-r1-reviewer", "qa-r1", "merge"} <= set(started)
     assert all(e["agent_type"] and e["model"] for e in found), found
     assert started["merge"]["agent_type"] == "workflow-subagent"
-    assert started["plan"]["agent_type"] == "dx-plan"
+    assert started["plan"]["agent_type"] == "role-plan"
     finished = {e["label"]: e for e in await events_of(task_id, "stage_finished")}
     assert finished["merge"]["agent_type"] == "workflow-subagent" and finished["merge"]["model"]
     found = await rows("SELECT label, agent_type, model FROM steps WHERE task_id = ?", task_id)
     steps = {r["label"]: dict(r) for r in found}
     assert steps["merge"]["agent_type"] is None and steps["merge"]["model"]
-    assert steps["plan"]["agent_type"] == "dx-plan"
+    assert steps["plan"]["agent_type"] == "role-plan"
 
 
 async def test_second_workflow_call_after_completed_return_killed_return_decides(

@@ -7,7 +7,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from src import bundle, debug, runlocator
+from src import __version__, bundle, debug, runlocator
 from src.engine import TaskEngine
 from src.reports.query import Filters, QueryError, parse_filters
 from src.roles import Roles
@@ -360,7 +360,9 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         """Debug view of a task: attempts, steps, workflow call, launch, timeline, bundle_url."""
         return await provider.get_task_debug(task_id)
 
-    server: MCPServer = MCPServer(SERVER_NAME, instructions="Delegate work to Claude Code agents")
+    server: MCPServer = MCPServer(
+        SERVER_NAME, instructions="Delegate work to Claude Code agents", version=__version__
+    )
     for tool in (
         delegate_task,
         check_task_status,

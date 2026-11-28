@@ -4,17 +4,22 @@ All notable changes to code-dioxide. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: a minor release may break).
 
-## 0.2.1 - Unreleased
+## 0.2.1 - 2026-11-29
 
 ### Changed
 
+- Version: `src/__init__.py` `__version__` is the single source of the version; the build reads it
+  and both OpenAPI `info.version` and MCP `serverInfo.version` advertise it (before, both said
+  0.1.0).
+- MCP `list_tasks`: a bad `status`, `kind` or time, or `since` after `until`, now returns
+  `{"error": ...}`; before, an unknown `status` returned an empty list.
 - Lifecycle plan amends (tasks first launched on this release): an amend re-plan prompt asks the
   planner to revise its previous plan, keep the unaffected steps and acceptance criteria and
-  re-inspect only what the guidance touches, instead of repeating the full research
-  instruction. The previous plan is now passed on all three amend paths (plan approval, rounds
-  exhausted, merge blocked); the last two re-planned without it. With a pinned plan and no
-  in-run plan the existing "revise `plan.json`" sentence is kept. The first plan's prompt is
-  unchanged. Runs keep their frozen script copy, so tasks already in flight are unaffected.
+  re-inspect only what the guidance touches, instead of repeating the full research instruction.
+  The previous plan is now passed on all three amend paths (plan approval, rounds exhausted,
+  merge blocked); the last two re-planned without it. With a pinned plan and no in-run plan the
+  existing "revise `plan.json`" sentence is kept. The first plan's prompt is unchanged. Runs keep
+  their frozen script copy, so tasks already in flight are unaffected.
 - Lifecycle review stages (tasks first launched on this release): the reviewer lists paths with
   `git diff --name-only base...branch`, may not narrow the diff by pathspec, and reviews added
   files (new tests included) as code. The review result requires
@@ -24,25 +29,26 @@ All notable changes to code-dioxide. The format follows
 - Lifecycle review and QA stages (tasks first launched on this release): the result requires
   `checks: [{command, result: pass|fail, source: executed|cached|reused|not_verified,
   evidence_path?, tests_executed?}]` (an empty list is valid), and the prompts tell the stage to
-  record every test or linter result it mentions there, with the command as run. Runs keep
-  their frozen script copy, so tasks already in flight are unaffected.
+  record every test or linter result it mentions there, with the command as run. Runs keep their
+  frozen script copy, so tasks already in flight are unaffected.
 - Lifecycle QA stages (tasks first launched on this release): the result requires
   `verification: {mode: executed|cached|reused|none, command, log_path}`, how QA obtained the
   head's test verification (`reused` covers the verify log and any other same-sha evidence;
   `log_path` names the source). Separate from `checks`.
+- Role files: the workflow prompts carry the new result contract, so custom role files need no
+  change to work. The shipped `examples/agents/reviewer.md` and `qa.md` gained review-method and
+  evidence wording; copy it into your own role files if you want it.
 
 ### Added
 
 - MCP `list_tasks`: optional `task`, `project`, `kind`, `since`, `until`, the same filters as
-  `GET /api/v1/tasks`, validated by the same parser. A bad `status`, `kind` or time, or `since`
-  after `until`, now returns `{"error": ...}` (before, an unknown `status` listed nothing); an
-  empty value means no filter. Calls with the old four arguments are unchanged.
+  `GET /api/v1/tasks`, validated by the same parser. An empty value means no filter. Calls with
+  the old four arguments are unchanged.
 - `DIOXIDE_PLAN_AMEND_MODEL` (optional, unset by default): the model of the `plan` stage on an
-  amend, that is any plan call after the first plan (with a pinned plan every plan call, though it
-  has no previous plan to hand over). Unset: no `model` option on any plan
-  round, the planner role's model as before. An empty value is refused at start, as for
-  `DIOXIDE_SCRIPT_MODEL`. Frozen into the run's args only when set, so tasks already in flight are
-  unaffected.
+  amend, that is any plan call after the first plan (with a pinned plan every plan call, though
+  it has no previous plan to hand over). Unset: no `model` option on any plan round, the planner
+  role's model as before. An empty value is refused at start, as for `DIOXIDE_SCRIPT_MODEL`.
+  Frozen into the run's args only when set, so tasks already in flight are unaffected.
 - Orchestrator verify stage. `<home>/projects.yaml` (optional, beside `roles.yaml`) declares one
   `verify` command per absolute project path; it is validated and reloaded with `roles.yaml`
   (an invalid file fails the start or keeps the last good registry at a hot reload). A lifecycle
@@ -79,8 +85,8 @@ All notable changes to code-dioxide. The format follows
   `stage_agent`, the `stage_agent` group-bys and `/agents` gain no `workflow-subagent` row (its
   `model` is stored). A missing, unreadable or malformed meta file leaves the values null.
   Compat: a consumer that selected script stages with `agent_type IS NULL` on stage events must
-  switch to `agent_type = 'workflow-subagent'`. Events already stored are not rewritten: they keep
-  their nulls.
+  switch to `agent_type = 'workflow-subagent'`. Events already stored are not rewritten: they
+  keep their nulls.
 
 ## 0.2.0 - 2026-11-28
 

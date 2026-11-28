@@ -13,7 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.config import STARTUP_FAILURE
 
-from src import bundle, childenv, procs, serverlog
+from src import __version__, bundle, childenv, procs, serverlog
 from src.auth import BearerAuthMiddleware
 from src.cf_access import CfAccessVerifier
 from src.childenv import ChildEnvError
@@ -185,6 +185,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     app = FastAPI(
         title="code-dioxide",
+        version=__version__,
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
