@@ -15,9 +15,14 @@ unchanged.
 | `get_active_agents()` | Agents running a task, and the queue depth. |
 | `answer_task(task_id, answer)` | Answer a lifecycle task in `needs_human`; it resumes in the same session. |
 | `cancel_task(task_id)` | Cancel a queued, running or `needs_human` task. It is never resumed. |
-| `list_tasks(status?, agent?, limit=20, cursor?)` | Tasks, newest first, paged by cursor. |
+| `list_tasks(status?, agent?, limit=20, cursor?, task?, project?, kind?, since?, until?)` | Tasks, newest first, paged by cursor. The filters match `GET /api/v1/tasks`. |
 | `get_task_logs(task_id, source?, cursor?, limit=200, full=false)` | Page through a task's logs. |
 | `get_task_debug(task_id)` | Attempts, steps, the workflow call, launch details, timeline, bundle URL. |
+
+`list_tasks` filters: `task` is one task id, `project` the task's project directory, `kind` is
+`single` or `lifecycle`, `since` (inclusive) and `until` (exclusive) bound the creation time as ISO
+8601 or epoch seconds. An empty value means no filter. A bad `status`, `kind` or time, or `since`
+after `until`, returns `{"error": "..."}` instead of a list.
 
 `priority` runs from 1 (lowest) to 5 (highest). `max_retries` adds resumes to the task's budget;
 a retry is always a resume of the same task, never a new task.

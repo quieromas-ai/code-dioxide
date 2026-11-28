@@ -33,6 +33,10 @@ All notable changes to code-dioxide. The format follows
 
 ### Added
 
+- MCP `list_tasks`: optional `task`, `project`, `kind`, `since`, `until`, the same filters as
+  `GET /api/v1/tasks`, validated by the same parser. A bad `status`, `kind` or time, or `since`
+  after `until`, now returns `{"error": ...}` (before, an unknown `status` listed nothing); an
+  empty value means no filter. Calls with the old four arguments are unchanged.
 - `DIOXIDE_PLAN_AMEND_MODEL` (optional, unset by default): the model of the `plan` stage on an
   amend, that is any plan call after the first plan (with a pinned plan every plan call, though it
   has no previous plan to hand over). Unset: no `model` option on any plan

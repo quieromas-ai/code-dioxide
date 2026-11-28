@@ -9,7 +9,7 @@ from mcp.server.mcpserver import MCPServer
 
 from src import bundle, debug, runlocator
 from src.engine import TaskEngine
-from src.reports.query import Filters
+from src.reports.query import Filters, QueryError, parse_filters
 from src.roles import Roles
 from src.tasks import KIND_SINGLE, WAIT_ENDS
 
@@ -318,9 +318,29 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         agent: str | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        task: str | None = None,
+        project: str | None = None,
+        kind: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
     ) -> dict[str, Any]:
-        """List tasks newest first, optionally filtered; page with the returned cursor."""
-        return await provider.list_tasks(status, agent, limit, cursor)
+        """List tasks newest first, optionally filtered; page with the returned cursor.
+
+        task: one task id. project: the task's project directory. kind: single | lifecycle.
+        since/until: created-at bounds, ISO 8601 or epoch seconds (since inclusive, until
+        exclusive). A bad value is refused with an `error`, as on REST.
+        """
+        given = {
+            "status": status, "task": task, "project": project, "kind": kind,
+            "since": since, "until": until,
+        }  # fmt: skip
+        try:  # an empty value means no filter, as on REST
+            filters = parse_filters(
+                {k: v for k, v in given.items() if v}, now=time.time(), windowed=False
+            )
+        except QueryError as exc:
+            return {"error": str(exc)}
+        return await provider.list_tasks(filters.status, agent, limit, cursor, filters)
 
     async def get_task_logs(
         task_id: str,

@@ -1,12 +1,13 @@
 import time
 from datetime import datetime
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
 
 from src.auth import Access
 from src.database import write_tx
-from src.mcp_server import ToolProvider
+from src.mcp_server import ToolProvider, build_mcp
 from src.model_usage import write_models
 from src.reports.routes import install_reports
 from src.stream import ModelUsage
@@ -236,3 +237,48 @@ async def test_agent_stage_figures_window_alias_and_script_stages(reports: Env) 
     assert (aliased["id"], aliased["stages_total"]) == ("implementer", 2)
     by_alias = (await get(reports, "/api/v1/agents?agent=dev")).json()["rows"]
     assert {r["id"]: r for r in by_alias}["implementer"]["running_stages"] == 1
+
+
+async def mcp_list(env: Env, **arguments: Any) -> dict[str, Any]:
+    provider = ToolProvider()
+    provider.attach(env.engine)
+    result = await build_mcp(provider).call_tool("list_tasks", arguments)
+    body: dict[str, Any] = result.structured_content  # type: ignore[union-attr]
+    return body
+
+
+async def test_mcp_list_tasks_filters_match_rest(reports: Env) -> None:
+    await plant()
+    cases = [
+        ({"task": "t1"}, "task=t1"),
+        ({"project": "/proj/a"}, "project=/proj/a"),
+        ({"kind": "single"}, "kind=single"),
+        ({"since": str(NOW - 4 * DAY)}, f"since={NOW - 4 * DAY}"),
+        ({"until": str(NOW - 4 * DAY)}, f"until={NOW - 4 * DAY}"),
+        ({"status": "running", "project": "/proj/b"}, "status=running&project=/proj/b"),
+    ]
+    for arguments, query in cases:
+        rest = (await get(reports, f"/api/v1/tasks?{query}", Access.admin)).json()
+        mcp = await mcp_list(reports, **arguments)
+        assert [t["task_id"] for t in mcp["tasks"]] == [t["task_id"] for t in rest["tasks"]]
+    assert [t["task_id"] for t in (await mcp_list(reports, task="t1"))["tasks"]] == ["t1"]
+
+
+async def test_mcp_list_tasks_refuses_bad_filters(reports: Env) -> None:
+    await plant()
+    for arguments in (
+        {"status": "bogus"},
+        {"kind": "x"},
+        {"since": "not-a-date"},
+        {"since": "9", "until": "5"},
+    ):
+        body = await mcp_list(reports, **arguments)
+        assert "tasks" not in body and "error" in body, arguments
+    assert "invalid status" in (await mcp_list(reports, status="bogus"))["error"]
+
+
+async def test_mcp_list_tasks_empty_values_are_no_filter(reports: Env) -> None:
+    await plant()
+    every = await mcp_list(reports)
+    blank = await mcp_list(reports, task="", project="", kind="", since="", until="", status="")
+    assert blank["tasks"] == every["tasks"] and every["tasks"]
