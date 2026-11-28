@@ -30,6 +30,8 @@ def build_lifecycle_args(
     ``script_model`` (the setup, merge and interpret stages' model) is present only when the user
     set it: args frozen before it existed keep running unchanged (those stages on the parent's
     model).
+    ``plan_amend_model`` (the plan stage's model on an amend) is present only when the user set
+    it, for the same reason.
     ``verify_command`` (the path of the run's ``inputs/verify-command``, given by the caller when
     that file exists) is present only for a project declared in projects.yaml: args frozen
     before it existed, and undeclared projects, run without a verify stage. The command itself
@@ -58,6 +60,8 @@ def build_lifecycle_args(
     }
     if settings.script_model is not None:
         args["script_model"] = settings.script_model
+    if settings.plan_amend_model is not None:
+        args["plan_amend_model"] = settings.plan_amend_model
     if verify_command is not None:
         args["verify_command"] = verify_command
     return args

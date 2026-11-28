@@ -1343,3 +1343,101 @@ def test_verify_prompts_name_no_runner() -> None:
         low = call["prompt"].lower()
         for name in ("gradle", "pytest", "--rerun-tasks"):
             assert name not in low, (call["label"], name)
+
+
+# ---------------------------------------------------------------- plan amend (D16)
+FIRST_PLAN_PROMPT = Path(__file__).resolve().parents[1] / "fixtures" / "first_plan_prompt.txt"
+AMEND = {"action": "amend", "extra_rounds": 0, "guidance": "split the second step"}
+
+
+def _amend_runs(**over: Any) -> dict[str, dict[str, Any]]:
+    """An amend at each of the three gates: plan, rounds_exhausted and merge_blocked."""
+    after = _with_epoch(_responses(), 1, skip=("plan",)) | {"plan@a1": [PLAN]}
+    plan_gate = _run(
+        _args(plan_gate=True, answers=[{"k": 1, "label": "plan", "mode": "after"}], **over),
+        _responses() | {"interpret-plan-1": [AMEND], "plan@a1": [PLAN]},
+    )
+    rounds = _run(
+        _args(
+            limits={"review_rounds": 1, "qa_rounds": 3},
+            answers=[{"k": 1, "label": "review-r1", "mode": "after"}],
+            **over,
+        ),
+        _responses(**{"review-r1-rev-a": [CHANGES]}) | {"interpret-review-r1-1": [AMEND]} | after,
+    )
+    merge = _run(
+        _args(answers=[{"k": 1, "label": "merge", "mode": "after"}], **over),
+        _responses(merge=[BLOCKED]) | {"interpret-merge-1": [AMEND]} | after,
+    )
+    return {"plan": plan_gate, "rounds": rounds, "merge": merge}
+
+
+def test_first_plan_prompt_is_byte_identical_to_the_original_text() -> None:
+    expected = FIRST_PLAN_PROMPT.read_text(encoding="utf-8")
+    for over in ({}, {"plan_amend_model": "cheap-model"}, {"plan_gate": True}):
+        assert _call(_run(_args(**over), _responses()), "plan")["prompt"] == expected
+
+
+@pytest.mark.parametrize("gate", ["plan", "rounds", "merge"])
+def test_amend_at_every_gate_revises_the_previous_plan(gate: str) -> None:
+    out = _amend_runs()[gate]
+    prompt = _call(out, "plan@a1")["prompt"]
+    low = prompt.lower()
+    assert "revise" in low and "re-inspect only" in low
+    assert "Write an implementation plan" not in prompt
+    assert "Your previous plan was:\n" in prompt and '"add the thing"' in prompt
+    assert "split the second step" in prompt
+    assert _call(out, "plan")["prompt"] == FIRST_PLAN_PROMPT.read_text(encoding="utf-8")
+
+
+def test_plan_amend_model_unset_passes_no_model_on_any_plan_round() -> None:
+    for gate, out in _amend_runs().items():
+        for call in out["calls"]:
+            if call["label"].split("@")[0] == "plan":
+                assert call["model"] is None, (gate, call["label"])
+                assert "model" not in call["optionKeys"], (gate, call["label"])
+
+
+def test_plan_amend_model_set_only_on_amend_rounds() -> None:
+    for gate, out in _amend_runs(plan_amend_model="cheap-model").items():
+        first = _call(out, "plan")
+        assert first["model"] is None and "model" not in first["optionKeys"], gate
+        amended = _call(out, "plan@a1")
+        assert amended["model"] == "cheap-model" and "model" in amended["optionKeys"], gate
+        others = [c for c in out["calls"] if c["label"].split("@")[0] != "plan"]
+        assert all(c["model"] != "cheap-model" for c in others), gate
+
+
+def _pinned_amend_run(gate: str, **over: Any) -> dict[str, Any]:
+    """A pinned-plan run (no first plan) amended at the merge or the rounds_exhausted gate."""
+    after = _with_epoch(_responses(), 1, skip=("plan",)) | {"plan@a1": [PLAN]}
+    if gate == "merge":
+        answers = [{"k": 1, "label": "merge", "mode": "after"}]
+        responses = _responses(merge=[BLOCKED]) | {"interpret-merge-1": [AMEND]} | after
+        return _run(_args(plan_pinned=True, answers=answers, **over), responses)
+    answers = [{"k": 1, "label": "review-r1", "mode": "after"}]
+    responses = _responses(**{"review-r1-rev-a": [CHANGES]}) | {"interpret-review-r1-1": [AMEND]}
+    limits = {"review_rounds": 1, "qa_rounds": 3}
+    return _run(_args(plan_pinned=True, limits=limits, answers=answers, **over), responses | after)
+
+
+@pytest.mark.parametrize("gate", ["rounds", "merge"])
+def test_pinned_plan_replan_keeps_the_revise_plan_json_sentence(gate: str) -> None:
+    """With a pinned plan there is no in-run plan to hand over: the existing sentence stays and
+    no previous plan is invented."""
+    out = _pinned_amend_run(gate)
+    assert "plan" not in _labels(out)  # the pinned plan is the first plan
+    prompt = _call(out, "plan@a1")["prompt"]
+    assert f"A previously approved plan is in {RUN_DIR}/inputs/plan.json; revise it." in prompt
+    assert "Your previous plan was" not in prompt
+    assert "Write an implementation plan" in prompt
+
+
+@pytest.mark.parametrize("gate", ["rounds", "merge"])
+def test_pinned_plan_replan_takes_the_amend_model_when_set(gate: str) -> None:
+    """In a pinned run every plan call is a re-plan: model on it when the setting is set, no
+    model option when unset."""
+    cheap = _call(_pinned_amend_run(gate, plan_amend_model="cheap-model"), "plan@a1")
+    assert cheap["model"] == "cheap-model" and "model" in cheap["optionKeys"]
+    plain = _call(_pinned_amend_run(gate), "plan@a1")
+    assert plain["model"] is None and "model" not in plain["optionKeys"]

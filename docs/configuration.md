@@ -27,6 +27,7 @@ after a change.
 | `DIOXIDE_PARENT_MODEL` | unset | `--model` for the lifecycle parent session. |
 | `DIOXIDE_PARENT_EFFORT` | unset | `--effort` for the lifecycle parent: `low`, `medium`, `high`, `xhigh`, `max`. |
 | `DIOXIDE_SCRIPT_MODEL` | unset (parent's model) | Model of the role-less `setup`, `merge`, `verify-*` and `interpret-*` stages. Unset: they run on the parent's model, and the server logs a hint at start. |
+| `DIOXIDE_PLAN_AMEND_MODEL` | unset (planner role's model) | Model of the `plan` stage on an amend: a re-plan after the first plan (a plan-gate amend, or an amend at a rounds-exhausted or merge-blocked gate; with a pinned plan, every plan call). The first plan, and every plan round when unset, run on the planner role's model. Empty is refused at start. See [Orchestrator model](#orchestrator-model). |
 | `DIOXIDE_DEFAULT_PROJECT_DIR` | unset | Repo used when `input_context` has no `project_dir`. |
 | `DIOXIDE_CLAUDE_HOME` | `~/.claude` | Where Claude Code keeps sessions (read for live step logs). |
 | `DIOXIDE_EXTRA_PATH` | `[]` | Prepended to every session's `PATH` and to the `service install` `PATH`. |
@@ -71,6 +72,18 @@ cheaper models. The `setup` and `merge` stages only run a fixed script, and the
 `DIOXIDE_SCRIPT_MODEL` to a cheap model (for example `haiku`) for them. Unset, they run on the
 parent's model (often Opus): there is no automatic switch to a cheaper one. `parent_model` is
 never applied to single tasks, so a single task runs on its agent's model.
+
+An amend re-plan is a revision, not a new research pass: the planner gets its previous plan and
+the human guidance, keeps the steps the guidance does not affect and re-inspects only the files
+it touches. This holds at all three amend gates (plan approval, rounds exhausted, merge
+blocked); with a pinned plan and no in-run plan, the prompt points at the pinned `plan.json`
+instead. An amend still needs source checks, so it keeps the planner role; to run it on a
+cheaper model, set `DIOXIDE_PLAN_AMEND_MODEL`. It applies to every plan call after the first
+plan: a call that has a previous plan, and any plan call of a run with a pinned plan (the pinned
+plan is its first plan, so every re-plan is an amend, though there is no previous plan to hand
+over). The first plan never takes it. Unset, no `model` option is passed on any plan round. The
+setting is frozen into a task's args at its first
+launch, like `DIOXIDE_SCRIPT_MODEL`.
 
 Gate answers (plan approval, review/QA rounds exhausted, merge blocked) are classified by an
 `interpret-<ask>-<k>` stage as `continue`, `amend`, `abort` or `unclear`. `unclear` asks the

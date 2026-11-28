@@ -20,6 +20,7 @@ from tests.workflow.test_feature_lifecycle import (
     GREEN,
     IMPL,
     MERGED,
+    PLAN,
     SCRIPT,
     _args,
     _declared,
@@ -125,6 +126,55 @@ async def test_engine_answer_consumed_by_script(env: Env, kind: str) -> None:
 async def test_engine_answer_consumed_by_script_with_verify(env: Env, case: str) -> None:
     kind, args, responses, after = DECLARED_CASES[case]
     await _answer_round_trip(env, kind, args, responses, after)
+
+
+# An amend answer at each gate re-plans with the previous plan, on plan_amend_model when set; the
+# engine's answer is consumed all the same.
+AMEND = {"action": "amend", "extra_rounds": 0, "guidance": "split the second step"}
+AMEND_CASES: dict[str, tuple[dict[str, Any], dict[str, list[Any]], str]] = {
+    "plan_approval": (
+        _args(plan_gate=True),
+        _responses(),
+        "interpret-plan-1",
+    ),
+    "rounds_exhausted": (
+        _args(limits=ONE_ROUND),
+        _responses(**{"review-r1-rev-a": [CHANGES]}),
+        "interpret-review-r1-1",
+    ),
+    "merge_blocked": (_args(), _responses(merge=[BLOCKED]), "interpret-merge-1"),
+}
+
+
+@pytest.mark.parametrize("kind", list(AMEND_CASES))
+async def test_engine_amend_answer_replans_on_plan_amend_model(env: Env, kind: str) -> None:
+    args, responses, interpret = AMEND_CASES[kind]
+    args = args | {"plan_amend_model": "cheap-model"}
+    after = _with_epoch(_responses(), 1, skip=("plan",)) | {"plan@a1": [PLAN], interpret: [AMEND]}
+    first = run_workflow(SCRIPT, args, responses)
+    asked = first["return"]
+    assert (asked["status"], asked["kind"]) == ("needs_human", kind), asked
+    answers = await engine_answers(env, json.loads(json.dumps(asked)))
+    second = run_workflow(SCRIPT, args | {"answers": answers}, responses | after)
+    replan = [c for c in second["calls"] if c["label"] == "plan@a1"]
+    assert len(replan) == 1 and replan[0]["model"] == "cheap-model"
+    assert "Your previous plan was" in replan[0]["prompt"]
+    assert "not consumed" not in json.dumps(second["return"])
+
+
+async def test_engine_amend_answer_in_pinned_run_replans_on_plan_amend_model(env: Env) -> None:
+    args = _args(plan_pinned=True) | {"plan_amend_model": "cheap-model"}
+    responses = _responses(merge=[BLOCKED])
+    after = _with_epoch(_responses(), 1, skip=("plan",))
+    after |= {"plan@a1": [PLAN], "interpret-merge-1": [AMEND]}
+    asked = run_workflow(SCRIPT, args, responses)["return"]
+    assert (asked["status"], asked["kind"]) == ("needs_human", "merge_blocked"), asked
+    answers = await engine_answers(env, json.loads(json.dumps(asked)))
+    second = run_workflow(SCRIPT, args | {"answers": answers}, responses | after)
+    replan = [c for c in second["calls"] if c["label"] == "plan@a1"]
+    assert len(replan) == 1 and replan[0]["model"] == "cheap-model"
+    assert "Your previous plan was" not in replan[0]["prompt"]
+    assert "not consumed" not in json.dumps(second["return"])
 
 
 async def _answer_round_trip(

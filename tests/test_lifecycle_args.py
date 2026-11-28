@@ -130,3 +130,27 @@ def test_script_model_must_not_be_empty(tmp_path: Path, monkeypatch: pytest.Monk
     assert Settings(home=tmp_path / "h").script_model is None
     with pytest.raises(ValueError, match="script_model"):
         Settings(home=tmp_path / "h", script_model="  ")
+
+
+def test_plan_amend_model_frozen_only_when_set(tmp_path: Path) -> None:
+    task = _task(tmp_path, "brief", {})
+    unset = build_lifecycle_args(task, _settings(tmp_path), ROLES, verify_command=None)
+    assert "plan_amend_model" not in unset  # args frozen before the setting: unchanged shape
+    cheap = _settings(tmp_path).model_copy(update={"plan_amend_model": "haiku"})
+    args = build_lifecycle_args(task, cheap, ROLES, verify_command=None)
+    assert args == {**unset, "plan_amend_model": "haiku"}
+    assert json.dumps(args) == json.dumps(
+        build_lifecycle_args(task, cheap, ROLES, verify_command=None)
+    )
+
+
+def test_plan_amend_model_must_not_be_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DIOXIDE_PLAN_AMEND_MODEL", "haiku")
+    assert Settings(home=tmp_path / "h").plan_amend_model == "haiku"
+    monkeypatch.delenv("DIOXIDE_PLAN_AMEND_MODEL")
+    assert Settings(home=tmp_path / "h").plan_amend_model is None
+    for blank in ("", "  "):
+        with pytest.raises(ValueError, match="plan_amend_model"):
+            Settings(home=tmp_path / "h", plan_amend_model=blank)

@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     # Model of the role-less script stages (setup, merge, verify, interpret) of a lifecycle run;
     # unset: the parent session's model. Frozen into the run's args at its first launch.
     script_model: str | None = None
+    # Model of the plan stage on an amend (a re-plan that has a previous plan); unset: the
+    # planner role's model on every plan round. Frozen into the run's args at its first launch.
+    plan_amend_model: str | None = None
     claude_home: Path = Path("~/.claude")
     default_project_dir: Path | None = None
     extra_path: list[str] = Field(default_factory=list)
@@ -234,6 +237,13 @@ class Settings(BaseSettings):
     def _non_empty_model(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             raise ValueError("script_model must be a non-empty model name when set")
+        return value
+
+    @field_validator("plan_amend_model", mode="after")
+    @classmethod
+    def _non_empty_amend_model(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("plan_amend_model must be a non-empty model name when set")
         return value
 
     @field_validator("model_fallback", mode="after")

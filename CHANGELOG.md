@@ -8,6 +8,13 @@ All notable changes to code-dioxide. The format follows
 
 ### Changed
 
+- Lifecycle plan amends (tasks first launched on this release): an amend re-plan prompt asks the
+  planner to revise its previous plan, keep the unaffected steps and acceptance criteria and
+  re-inspect only what the guidance touches, instead of repeating the full research
+  instruction. The previous plan is now passed on all three amend paths (plan approval, rounds
+  exhausted, merge blocked); the last two re-planned without it. With a pinned plan and no
+  in-run plan the existing "revise `plan.json`" sentence is kept. The first plan's prompt is
+  unchanged. Runs keep their frozen script copy, so tasks already in flight are unaffected.
 - Lifecycle review stages (tasks first launched on this release): the reviewer lists paths with
   `git diff --name-only base...branch`, may not narrow the diff by pathspec, and reviews added
   files (new tests included) as code. The review result requires
@@ -26,6 +33,12 @@ All notable changes to code-dioxide. The format follows
 
 ### Added
 
+- `DIOXIDE_PLAN_AMEND_MODEL` (optional, unset by default): the model of the `plan` stage on an
+  amend, that is any plan call after the first plan (with a pinned plan every plan call, though it
+  has no previous plan to hand over). Unset: no `model` option on any plan
+  round, the planner role's model as before. An empty value is refused at start, as for
+  `DIOXIDE_SCRIPT_MODEL`. Frozen into the run's args only when set, so tasks already in flight are
+  unaffected.
 - Orchestrator verify stage. `<home>/projects.yaml` (optional, beside `roles.yaml`) declares one
   `verify` command per absolute project path; it is validated and reloaded with `roles.yaml`
   (an invalid file fails the start or keeps the last good registry at a hot reload). A lifecycle

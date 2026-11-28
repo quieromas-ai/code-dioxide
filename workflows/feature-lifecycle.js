@@ -316,13 +316,33 @@ function prompt(...sections) {
   return [preamble(), ...sections].filter((s) => s).join("\n\n");
 }
 
+// The first plan is a full research pass. An amend (a call with the previous plan) is a revision:
+// the planner keeps what the guidance does not touch and re-inspects only what it does, so the
+// amend does not repeat the first pass's discovery.
+const PLAN_CONTENT =
+  "ordered steps, acceptance criteria, and whether the change needs a deploy before merge. The " +
+  "plan covers the implementation work only: creating the worktree and merging are done by the " +
+  "workflow itself after review and QA, and are not plan steps.";
+
+function planOpening(previous) {
+  if (!previous) {
+    return (
+      `Stage: plan. Read the task brief at ${BRIEF} and inspect the repository at ${A.repo} ` +
+      `(base branch ${A.base_branch}). Write an implementation plan: ${PLAN_CONTENT}`
+    );
+  }
+  return (
+    `Stage: plan (amend). The task brief is at ${BRIEF}; the repository is at ${A.repo} ` +
+    `(base branch ${A.base_branch}). Revise your previous plan below: apply the human guidance, ` +
+    "keep the steps and acceptance criteria it does not affect as they are, and re-inspect only " +
+    "the files that the guidance or the changed steps touch. Return the full revised plan: " +
+    PLAN_CONTENT
+  );
+}
+
 function planPrompt(previous) {
   return prompt(
-    `Stage: plan. Read the task brief at ${BRIEF} and inspect the repository at ${A.repo} ` +
-      `(base branch ${A.base_branch}). Write an implementation plan: ordered steps, ` +
-      "acceptance criteria, and whether the change needs a deploy before merge. The plan " +
-      "covers the implementation work only: creating the worktree and merging are done by the " +
-      "workflow itself after review and QA, and are not plan steps.",
+    planOpening(previous),
     A.plan_pinned ? `A previously approved plan is in ${PINNED_PLAN}; revise it.` : "",
     previous ? "Your previous plan was:\n" + canonical(previous) : "",
     guidanceSection(),
@@ -337,6 +357,10 @@ function planPrompt(previous) {
 // and dioxide cannot rely on what a role definition says.
 const SCRIPT_AGENT = null;
 const SCRIPT_MODEL = A.script_model || null;
+// A.plan_amend_model, when the user set one, is the plan stage's model on an amend (a plan call
+// that has a previous plan, or any plan call of a run with a pinned plan); the first plan and,
+// when it is unset, every plan round run on the planner role's model.
+const PLAN_AMEND_MODEL = A.plan_amend_model || null;
 const SCRIPT_RESULT =
   "Run it once. Return the JSON object it prints on stdout verbatim, adding exit_code (its " +
   "exit status as an integer). If it prints no JSON, return exit_code, its stderr as error, " +
@@ -636,10 +660,21 @@ function applyDecision(decision, interpretLabel) {
   return decision;
 }
 
-async function planStage() {
-  let previous = null;
+// `previous` is the plan of the run being re-planned (null on the first plan, and when a pinned
+// plan is all there is: the prompt then points at plan.json instead). In a pinned run every call
+// is a re-plan (the first plan is the pinned one), so it takes the amend model even with no
+// previous plan.
+async function planStage(previous) {
   for (;;) {
-    const plan = await stage("plan", ROLES.planner, "Plan", PLAN_SCHEMA, () => planPrompt(previous));
+    const amend = previous !== null || A.plan_pinned;
+    const plan = await stage(
+      "plan",
+      ROLES.planner,
+      "Plan",
+      PLAN_SCHEMA,
+      () => planPrompt(previous),
+      { model: amend ? PLAN_AMEND_MODEL : null },
+    );
     if (!A.plan_gate) return plan;
     const question =
       "Approve this plan (continue), change it (amend, say how) or stop the task (abort)?\n" +
@@ -785,7 +820,7 @@ async function lifecycle() {
   for (;;) {
     outcome.review = null;
     outcome.gate = null;
-    if (replan) plan = await planStage();
+    if (replan) plan = await planStage(plan);
     replan = true; // any later amend re-plans, even from a pinned plan
     const setup = await stage("setup", SCRIPT_AGENT, "Setup", SETUP_SCHEMA, setupPrompt, {
       asks: false,
