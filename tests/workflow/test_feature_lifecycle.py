@@ -377,6 +377,11 @@ def test_review_and_qa_prompts_share_the_claims_wording(label: str) -> None:
         assert source in flat
     assert "evidence_path" in flat and "tests_executed" in flat
     assert "Not re-running tests is acceptable when you say so" in flat
+    assert (
+        "A test run that executed zero tests is not a pass (for example a runner that reports "
+        "no tests ran). Fix the invocation and re-run, or record the check as not_verified."
+    ) in flat
+    assert "Fill tests_executed when the runner prints a count" in flat
     for runner in ("pytest", "gradle", "--rerun-tasks"):
         assert runner not in prompt.lower()
 

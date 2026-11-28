@@ -31,6 +31,11 @@ All notable changes to code-dioxide. The format follows
   the `checks` entries marked `executed` or `cached` that no finished Bash command of the stage
   transcript contains (`[{command, source, reason: no_matching_command|no_result}]`); `reused`
   and `not_verified` entries are never listed. A warning, never a gate; null when not knowable.
+- `claims_unverified` reason `zero_tests`: a backed `executed` or `cached` `checks` entry with
+  `result: pass` and `tests_executed: 0`. Absent or positive `tests_executed` and a `fail` entry
+  are not listed; an entry with several problems is listed once, with the first reason. The
+  review and QA prompts say a run that executed zero tests is not a pass (fix the invocation and
+  re-run, or record `not_verified`) and ask for `tests_executed` when the runner prints a count.
 
 ## 0.2.0 - 2026-11-28
 

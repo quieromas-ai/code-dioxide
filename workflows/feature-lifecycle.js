@@ -355,7 +355,10 @@ const CLAIMS =
   "reported up-to-date work, reused when you took the result from the verify log or from " +
   "another stage's evidence file (name that file in evidence_path), not_verified when you " +
   "repeat a claim you did not check. tests_executed, when the output states it, is the number " +
-  "of tests the command ran. Not re-running tests is acceptable when you say so.";
+  "of tests the command ran. Fill tests_executed when the runner prints a count. A test run " +
+  "that executed zero tests is not a pass (for example a runner that reports no tests ran). " +
+  "Fix the invocation and re-run, or record the check as not_verified. Not re-running tests " +
+  "is acceptable when you say so.";
 
 function reviewPrompt(plan) {
   return prompt(

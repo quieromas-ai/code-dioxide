@@ -348,12 +348,13 @@ def _squash(text: str) -> str:
 
 
 def _unbacked(checks: list[Any], commands: list[journal.BashCommand]) -> list[dict[str, str]]:
-    """The ``executed`` / ``cached`` entries of ``checks`` no Bash command backs: a command that
-    contains the entry's command (both whitespace-normalised, so an env prefix or extra
-    arguments around it still match) and has a result. Each as ``{command, source, reason}``,
-    reason ``no_matching_command`` (no command contains it) or ``no_result`` (one does, none
-    with a result). A failed command backs a claim too: the stated result is not compared. Any
-    check on the entries goes here, one rule per entry."""
+    """The ``executed`` / ``cached`` entries of ``checks`` that are not sound, each once as
+    ``{command, source, reason}`` with the first reason that applies: ``no_matching_command`` (no
+    Bash command contains the entry's command; both whitespace-normalised, so an env prefix or
+    extra arguments around it still match), ``no_result`` (one does, none with a result), then
+    ``zero_tests`` (a backed ``pass`` entry whose ``tests_executed`` is 0). A failed command backs
+    a claim too: the stated result is not compared. Any check on the entries goes here, one rule
+    per entry."""
     ran = [(_squash(c.command), c.has_result) for c in commands]
     found = []
     for entry in checks:
@@ -363,11 +364,20 @@ def _unbacked(checks: list[Any], commands: list[journal.BashCommand]) -> list[di
             continue
         wanted = _squash(command)
         seen = [done for text, done in ran if wanted and wanted in text]
-        if any(seen):
+        if not any(seen):
+            reason = "no_result" if seen else "no_matching_command"
+        elif _zero_tests(entry):
+            reason = "zero_tests"
+        else:
             continue
-        reason = "no_result" if seen else "no_matching_command"
         found.append({"command": command, "source": source, "reason": reason})
     return found
+
+
+def _zero_tests(entry: dict[str, Any]) -> bool:
+    """True for a ``pass`` entry that ran zero tests (``tests_executed`` is the integer 0)."""
+    count = entry.get("tests_executed")
+    return entry.get("result") == "pass" and type(count) is int and count == 0
 
 
 def _claims_unverified(
@@ -379,8 +389,9 @@ def _claims_unverified(
 ) -> list[dict[str, str]] | None:
     """For a review or QA stage, the ``checks`` it declared as run here (``executed`` /
     ``cached``) that its transcript (``journal.step_source``) holds no finished Bash command
-    for (``_unbacked``); ``[]`` when all are backed. A warning, computed on read; None for other
-    stages and when not knowable (a result without a ``checks`` list, no transcript)."""
+    for (``_unbacked``), or that claim a passing run of zero tests; ``[]`` when none. A warning,
+    computed on read; None for other stages and when not knowable (a result without a ``checks``
+    list, no transcript)."""
     stage = normalize_stage(label)
     if not (stage.startswith("review-") or stage == "qa") or step is None:
         return None

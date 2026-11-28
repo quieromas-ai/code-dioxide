@@ -475,6 +475,48 @@ async def test_blank_command_never_matches(reports: Env, tmp_path: Path) -> None
     assert found == [{"command": "  ", "source": "executed", "reason": "no_matching_command"}]
 
 
+ZERO = {"command": "run-tests tests/unit -q", "result": "pass", "source": "executed",
+        "tests_executed": 0}  # fmt: skip
+
+
+async def test_pass_with_zero_tests_executed_is_listed(reports: Env, tmp_path: Path) -> None:
+    found = await _checked(reports, tmp_path, [ZERO], UNIT)
+    assert found == [{"command": ZERO["command"], "source": "executed", "reason": "zero_tests"}]
+
+
+async def test_zero_tests_is_listed_for_a_cached_claim(reports: Env, tmp_path: Path) -> None:
+    found = await _checked(reports, tmp_path, [ZERO | {"source": "cached"}], UNIT)
+    assert [f["reason"] for f in found] == ["zero_tests"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param({"tests_executed": 12}, id="positive_count"),
+        pytest.param({"tests_executed": None}, id="count_absent"),
+        pytest.param({"result": "fail"}, id="fail_with_zero"),
+        pytest.param({"source": "reused", "evidence_path": "/x/verify.log"}, id="reused"),
+        pytest.param({"source": "not_verified"}, id="not_verified"),
+        pytest.param({"tests_executed": False}, id="bool_is_not_a_count"),
+    ],
+)
+async def test_zero_tests_rule_leaves_other_entries_alone(
+    reports: Env, tmp_path: Path, entry: dict[str, object]
+) -> None:
+    claim = {k: v for k, v in (ZERO | entry).items() if v is not None}
+    assert await _checked(reports, tmp_path, [claim], UNIT) == []
+
+
+async def test_unbacked_zero_tests_entry_is_listed_once_with_the_first_reason(
+    reports: Env, tmp_path: Path
+) -> None:
+    claim = ZERO | {"command": "run-tests tests/other -q"}
+    found = await _checked(reports, tmp_path, [claim], UNIT)
+    assert found == [
+        {"command": claim["command"], "source": "executed", "reason": "no_matching_command"}
+    ]
+
+
 async def test_qa_stage_claims_are_checked(reports: Env, tmp_path: Path) -> None:
     found = await _checked(reports, tmp_path, [CLAIM], UNIT, label="qa-r1")
     assert [f["reason"] for f in found] == ["no_matching_command"]  # type: ignore[index]

@@ -155,7 +155,10 @@ of the result's `checks` (`{command, result, source, evidence_path?, tests_execu
 transcript is exposed). An entry is backed when a Bash command of the transcript contains its
 `command` (both whitespace-normalised, so an env prefix, a wrapper or extra arguments around it
 still match) and has a result. `reason`: `no_matching_command` (no Bash command contains it; a
-blank command never matches), `no_result` (such a command exists but none has a result yet).
+blank command never matches), `no_result` (such a command exists but none has a result yet),
+`zero_tests` (a backed entry with `result` `pass` and `tests_executed` 0: a run that executed
+no tests is not a pass; `tests_executed` absent or above 0, and a `fail` entry with 0, are not
+listed). An entry is listed once, with the first reason that applies, in that order.
 `reused` and `not_verified` entries are never listed; `[]` when every checked entry is backed,
 or `checks` is empty; null for other stages and when not knowable (a result without a `checks`
 list, no stage transcript). Limits: matching is by substring, so a paraphrased command is a
