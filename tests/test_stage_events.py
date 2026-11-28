@@ -8,8 +8,9 @@ import pytest
 from src import engine_lifecycle
 from src.auth import Access
 from src.database import write_tx
-from src.journal import JournalStep
+from src.journal import JournalStep, StageMeta
 from src.reports.events import EVENT_FIELDS, public_data
+from src.stages import WORKFLOW_SUBAGENT
 from tests.helpers import Env, rows
 from tests.reports_fixture import client_as, insert_event, insert_task
 from tests.test_engine_lifecycle import lifecycle
@@ -101,3 +102,73 @@ def test_restart_completed_within_one_tick_finishes_again() -> None:
     assert unread == [("stage_started", {
         "label": "implement", "agent_type": "dx-impl", "model": "opus", "started_at": None,
     })]  # fmt: skip
+
+
+def test_script_stage_events_carry_the_workflow_subagent_label() -> None:
+    assert WORKFLOW_SUBAGENT == "workflow-subagent"
+    script = WRITTEN | {"agent_type": None, "built_in": True, "finished_at": 20.0}
+    both = engine_lifecycle.stage_events(_step("completed"), None, script)
+    assert [t for t, _ in both] == ["stage_started", "stage_finished"]
+    assert {d["agent_type"] for _, d in both} == {WORKFLOW_SUBAGENT}
+    assert {d["model"] for _, d in both} == {"opus"}
+
+
+def test_role_stage_events_keep_the_role_slug() -> None:
+    (event,) = engine_lifecycle.stage_events(_step("running"), None, WRITTEN | {"built_in": False})
+    assert event[1]["agent_type"] == "dx-impl"
+
+
+async def _written(
+    task_id: str, step: JournalStep, progress: list[dict[str, Any]], meta: StageMeta | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    found = await rows("SELECT * FROM steps WHERE task_id = ? AND label = ?", task_id, step.label)
+    row = dict(found[0]) if found else None
+    async with write_tx() as db:
+        written = await engine_lifecycle._upsert(
+            db, task_id, 1, step, row, progress, (None, None), (None, None), meta
+        )
+    return written, row
+
+
+async def test_role_stage_meta_fills_row_and_events_when_progress_lacks_numbers(env: Env) -> None:
+    task_id = await lifecycle(env)
+    step = _step("running")
+    written, row = await _written(task_id, step, [], StageMeta("dx-impl", "meta-model", False))
+    assert (written["agent_type"], written["model"]) == ("dx-impl", "meta-model")
+    (event,) = engine_lifecycle.stage_events(step, row, written)
+    assert (event[1]["agent_type"], event[1]["model"]) == ("dx-impl", "meta-model")
+    (stored,) = await rows("SELECT agent_type, model FROM steps WHERE label = 'implement'")
+    assert (stored["agent_type"], stored["model"]) == ("dx-impl", "meta-model")
+
+
+async def test_progress_numbers_win_over_meta(env: Env) -> None:
+    task_id = await lifecycle(env)
+    step = _step("running")
+    entry = {"label": "implement", "agentType": "from-progress", "model": "progress-model"}
+    written, _ = await _written(task_id, step, [entry], StageMeta("dx-impl", "meta-model", False))
+    assert (written["agent_type"], written["model"]) == ("from-progress", "progress-model")
+    (stored,) = await rows("SELECT agent_type, model FROM steps WHERE label = 'implement'")
+    assert (stored["agent_type"], stored["model"]) == ("from-progress", "progress-model")
+
+
+async def test_script_stage_event_labelled_but_row_agent_type_stays_null(env: Env) -> None:
+    task_id = await lifecycle(env)
+    step = _step("running")
+    written, row = await _written(task_id, step, [], StageMeta(None, "meta-model", True))
+    (event,) = engine_lifecycle.stage_events(step, row, written)
+    assert (event[1]["agent_type"], event[1]["model"]) == (WORKFLOW_SUBAGENT, "meta-model")
+    (stored,) = await rows("SELECT agent_type, model FROM steps WHERE label = 'implement'")
+    assert (stored["agent_type"], stored["model"]) == (None, "meta-model")
+    # The finish tick (the row says running; meta read again) labels the finish event too.
+    done = _step("completed")
+    written, row = await _written(task_id, done, [], StageMeta(None, "meta-model", True))
+    (finished,) = engine_lifecycle.stage_events(done, row, written)
+    assert finished[0] == "stage_finished" and finished[1]["agent_type"] == WORKFLOW_SUBAGENT
+
+
+async def test_no_meta_no_progress_leaves_agent_and_model_null(env: Env) -> None:
+    task_id = await lifecycle(env)
+    step = _step("running")
+    written, row = await _written(task_id, step, [], None)
+    (event,) = engine_lifecycle.stage_events(step, row, written)
+    assert (event[1]["agent_type"], event[1]["model"]) == (None, None)

@@ -898,6 +898,30 @@ async def test_gate_kinds_answer_end_to_end(
     assert steps["plan"]["cached"] is True
 
 
+async def test_stage_events_carry_agent_and_model_script_stages_labelled(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every stage event names an agent and a model: the role slug for a role stage, the
+    ``workflow-subagent`` label for a script stage (merge), whose step row keeps a null agent."""
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "needs_human_merge_blocked")
+    task_id = await lifecycle(env)
+    await env.engine.start()
+    st = await wait_status(env.engine, task_id, *ENDED)
+    assert st["status"] == "needs_human", st
+    found = await events_of(task_id, "stage_started")
+    started = {e["label"]: e for e in found}
+    assert {"plan", "implement", "review-r1-reviewer", "qa-r1", "merge"} <= set(started)
+    assert all(e["agent_type"] and e["model"] for e in found), found
+    assert started["merge"]["agent_type"] == "workflow-subagent"
+    assert started["plan"]["agent_type"] == "dx-plan"
+    finished = {e["label"]: e for e in await events_of(task_id, "stage_finished")}
+    assert finished["merge"]["agent_type"] == "workflow-subagent" and finished["merge"]["model"]
+    found = await rows("SELECT label, agent_type, model FROM steps WHERE task_id = ?", task_id)
+    steps = {r["label"]: dict(r) for r in found}
+    assert steps["merge"]["agent_type"] is None and steps["merge"]["model"]
+    assert steps["plan"]["agent_type"] == "dx-plan"
+
+
 async def test_second_workflow_call_after_completed_return_killed_return_decides(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

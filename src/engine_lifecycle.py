@@ -28,7 +28,7 @@ from src.launcher import SCRIPT_NAME
 from src.lifecycle_args import build_lifecycle_args
 from src.logpager import iso
 from src.serverlog import LOGGER_NAME
-from src.stages import stage_numbers
+from src.stages import WORKFLOW_SUBAGENT, stage_numbers
 from src.stream import WorkflowAck
 from src.tasks import Task
 from src.usage import Usage
@@ -333,7 +333,7 @@ async def _mirror(
             found = measured.get(step.label, Measured((None, None), None, None))
             row = rows.get(step.label)
             written = await _upsert(
-                db, task.id, attempt.n, step, row, progress, git, found.times
+                db, task.id, attempt.n, step, row, progress, git, found.times, found.meta
             )  # fmt: skip
             for type_, data in stage_events(step, row, written, found.times[0]):
                 await engine._event(db, task.id, type_, data)
@@ -358,11 +358,13 @@ async def _mirror(
 class Measured:
     """A step's transcript readings: real ``times`` (``(None, None)`` when already final),
     billed ``usage`` once completed, and the transcript's last record time (``ended``), which
-    places the agent run in an attempt."""
+    places the agent run in an attempt. ``meta`` is the stage's spawn-time meta (None when
+    unknown)."""
 
     times: tuple[float | None, float | None]
     usage: dict[str, journal.StageModelUsage] | None
     ended: float | None
+    meta: journal.StageMeta | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -408,7 +410,8 @@ def _measured(
         )  # fmt: skip
         read = journal.step_times(source)
         usage = journal.step_usage(source, step.agent_id) if step.status == "completed" else None
-        out[step.label] = Measured((None, None) if final else read, usage, read[1])
+        meta = None if final else journal.step_meta(source)
+        out[step.label] = Measured((None, None) if final else read, usage, read[1], meta)
     return out
 
 
@@ -442,9 +445,12 @@ async def _upsert(
     progress: list[dict[str, Any]],
     git: tuple[str | None, str | None],
     measured: tuple[float | None, float | None] = (None, None),
+    meta: journal.StageMeta | None = None,
 ) -> dict[str, Any]:
     """Upsert one step row; returns what the row now says (``cached``, ``started_at``,
-    ``finished_at``, ``agent_type``, ``model``) for the stage events."""
+    ``finished_at``, ``agent_type``, ``model``) for the stage events, and ``built_in`` (a script
+    stage, by its spawn-time ``meta``). The progress entry's agent and model come first, the
+    ``meta`` fills what it lacks; a script stage's row keeps a null ``agent_type``."""
     # The started count left by earlier attempts is persisted, so `cached` stays right across
     # an engine restart: a completed step whose count did not grow in this attempt was replayed.
     if row is None:
@@ -474,6 +480,8 @@ async def _upsert(
     # that measured the stage.
     entry = next((e for e in progress if e.get("label") == step.label), None)
     numbers = stage_numbers(entry)
+    agent_type = numbers.agent_type or (meta.agent_type if meta else None)
+    model = numbers.model or (meta.model if meta else None)
     await db.execute(
         "INSERT INTO steps (task_id, label, phase, status, started_count, cached, agent_id, "
         "git_branch, git_head, started_at, finished_at, attempt, prev_started_count, "
@@ -495,15 +503,16 @@ async def _upsert(
         (
             task_id, step.label, step.phase or phase_of(step.label), step.status,
             step.started_count, int(cached), step.agent_id, branch, head,
-            started_at, finished_at, n, prev, numbers.agent_type, numbers.model,
+            started_at, finished_at, n, prev, agent_type, model,
             numbers.stage_tokens, numbers.tool_calls, numbers.last_tool, numbers.duration_s,
             numbers.last_progress_at,
         ),
     )  # fmt: skip
     return {
         "cached": cached, "started_at": started_at, "finished_at": finished_at,
-        "agent_type": numbers.agent_type or (row or {}).get("agent_type"),
-        "model": numbers.model or (row or {}).get("model"),
+        "agent_type": agent_type or (row or {}).get("agent_type"),
+        "model": model or (row or {}).get("model"),
+        "built_in": meta is not None and meta.built_in,
     }  # fmt: skip
 
 
@@ -520,7 +529,9 @@ def stage_events(
     (``measured_start``), null until readable: the row still holds the previous run's."""
     if written["cached"]:
         return []
-    base = {"label": step.label, "agent_type": written["agent_type"], "model": written["model"]}
+    # A script stage is labelled in events only; its step row (and so the reports) keeps null.
+    agent_type = written["agent_type"] or (WORKFLOW_SUBAGENT if written.get("built_in") else None)
+    base = {"label": step.label, "agent_type": agent_type, "model": written["model"]}
     restarted = row is not None and step.started_count > int(row["started_count"])
     started_at = measured_start if restarted else written["started_at"]
     found: list[tuple[str, dict[str, Any]]] = []

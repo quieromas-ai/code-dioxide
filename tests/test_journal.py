@@ -30,6 +30,7 @@ from src.classify import Outcome, classify
 from src.journal import (
     BashCommand,
     JournalStep,
+    StageMeta,
     ToolCall,
     bash_commands,
     cached_label,
@@ -41,6 +42,7 @@ from src.journal import (
     read_steps,
     session_dir,
     slug,
+    step_meta,
     step_times,
     step_tool_calls,
     step_transcript_path,
@@ -547,6 +549,70 @@ def test_step_times_truncated_last_line_is_none(tmp_path: Path) -> None:
     first, last = step_times(transcript)
     assert first == datetime(2026, 1, 2, 19, 40, 1, tzinfo=UTC).timestamp()
     assert last is None
+
+
+def _meta(tmp_path: Path, body: str | dict[str, object]) -> Path:
+    """A transcript path whose sibling ``agent-a1.meta.json`` holds ``body``."""
+    text = body if isinstance(body, str) else json.dumps(body)
+    (tmp_path / "agent-a1.meta.json").write_text(text, encoding="utf-8")
+    return tmp_path / "agent-a1.jsonl"
+
+
+ROLE_META = {
+    "agentType": "implementer", "isBuiltIn": False, "description": "implement",
+    "workflowPhase": "Implement", "spawnDepth": 1, "requestShape": "foreground",
+    "model": "claude-haiku-5-5", "pickedEffortModel": "claude-opus-5-5", "inWorkflowRun": True,
+}  # fmt: skip
+SCRIPT_META = {
+    "agentType": "workflow-subagent", "isBuiltIn": True, "description": "merge",
+    "workflowPhase": "Merge", "model": "claude-opus-5-5", "inWorkflowRun": True,
+}  # fmt: skip
+
+
+def test_step_meta_role_stage(tmp_path: Path) -> None:
+    meta = step_meta(_meta(tmp_path, ROLE_META))
+    assert meta == StageMeta("implementer", "claude-haiku-5-5", False)
+
+
+def test_step_meta_script_stage_takes_no_agent_type_from_the_file(tmp_path: Path) -> None:
+    meta = step_meta(_meta(tmp_path, SCRIPT_META))
+    assert meta == StageMeta(None, "claude-opus-5-5", True)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"agentType": "stage", "description": "plan", "inWorkflowRun": True},  # stub shape
+        {"agentType": "stage", "isBuiltIn": False, "model": "m"},
+        {"agentType": "implementer", "model": "m"},  # no isBuiltIn
+        {"agentType": "implementer", "isBuiltIn": "false", "model": "m"},
+        {"isBuiltIn": False, "model": "m"},  # a role stage without its slug
+        {"agentType": "", "isBuiltIn": False},
+        {},
+        "not json",
+        "[1, 2]",
+        "",
+    ],
+)
+def test_step_meta_unusable_is_none(tmp_path: Path, body: str | dict[str, object]) -> None:
+    assert step_meta(_meta(tmp_path, body)) is None
+
+
+def test_step_meta_missing_or_unreadable_is_none(tmp_path: Path) -> None:
+    assert step_meta(tmp_path / "agent-a1.jsonl") is None
+    (tmp_path / "agent-a1.meta.json").mkdir()  # a directory: unreadable
+    assert step_meta(tmp_path / "agent-a1.jsonl") is None
+    (tmp_path / "agent-b2.meta.json").write_bytes(b"\xff\xfe{")
+    assert step_meta(tmp_path / "agent-b2.jsonl") is None
+
+
+def test_step_meta_missing_or_bad_model_is_none_model(tmp_path: Path) -> None:
+    assert step_meta(_meta(tmp_path, {"agentType": "x", "isBuiltIn": False})) == StageMeta(
+        "x", None, False
+    )
+    assert step_meta(_meta(tmp_path, {"isBuiltIn": True, "model": 5})) == StageMeta(
+        None, None, True
+    )
 
 
 REVIEW_TRANSCRIPT = FIXTURES / "review_stage_transcript.jsonl"

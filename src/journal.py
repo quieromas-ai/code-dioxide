@@ -41,6 +41,17 @@ class JournalStep:
     agent_id: str | None
 
 
+@dataclass(frozen=True)
+class StageMeta:
+    """What Claude Code recorded at a stage's spawn (``agent-<id>.meta.json``): the role slug
+    (``agent_type``, None for a script stage, whose file names a generic agent), the ``model``
+    and whether the stage is a script stage (``built_in``: ``isBuiltIn``)."""
+
+    agent_type: str | None
+    model: str | None
+    built_in: bool
+
+
 def _utf16_units(text: str) -> list[int]:
     raw = text.encode("utf-16-le")
     return [int.from_bytes(raw[i : i + 2], "little") for i in range(0, len(raw), 2)]
@@ -565,6 +576,30 @@ def step_source(
         if live.is_file():
             return live
     return copy
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def step_meta(transcript: Path) -> StageMeta | None:
+    """The spawn-time meta beside a stage ``transcript`` (``agent-<id>.jsonl`` ->
+    ``agent-<id>.meta.json``), or None: missing, unreadable, not an object, without a boolean
+    ``isBuiltIn``, or a role stage without a real slug (the test stub's ``stage`` is not one).
+    Never raises."""
+    try:
+        raw = json.loads(transcript.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("isBuiltIn"), bool):
+        return None
+    model = _text(raw.get("model"))
+    if raw["isBuiltIn"]:
+        return StageMeta(None, model, True)
+    agent_type = _text(raw.get("agentType"))
+    if agent_type is None or agent_type == "stage":
+        return None
+    return StageMeta(agent_type, model, False)
 
 
 def step_timing(source: Path) -> str:

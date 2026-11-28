@@ -75,6 +75,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -293,6 +294,19 @@ class ScriptError:
         self.message = message
 
 
+_SCRIPT_STAGE = re.compile(r"(setup|merge|interpret|verify)(?=[-@]|$)")
+STUB_MODEL = "claude-stub-1"
+
+
+def stage_identity(label: str) -> tuple[str | None, str]:
+    """``(role slug, model)`` of a stub stage: the script stages of feature-lifecycle.js (setup,
+    merge, interpret, verify) have no role; any other stage runs ``dx-<label>`` (the label's
+    base, without ``@aN``)."""
+    if _SCRIPT_STAGE.match(label):
+        return None, STUB_MODEL
+    return "dx-" + label.split("@")[0], STUB_MODEL
+
+
 class Run:
     """One workflow run: journal, step transcripts, run file, progress (with cache on resume)."""
 
@@ -326,12 +340,14 @@ class Run:
             fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
     def _progress(self, label: str, agent_id: str, state: str, cached: bool | None) -> None:
+        role, model = stage_identity(label)
         entry = {
             "type": "workflow_agent",
             "index": len(self.progress) + 1,
             "label": label,
             "agentId": agent_id,
-            "agentType": "stage",
+            "agentType": role,  # as Claude Code's progress: no slug for a script stage
+            "model": model,
             "state": state,
             "attempt": None if cached else 1,
             "cached": cached,
@@ -382,7 +398,14 @@ class Run:
         (self.tdir / f"agent-{agent_id}.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in transcript)
         )
-        meta = {"agentType": "stage", "description": label, "inWorkflowRun": True}
+        role, model = stage_identity(label)
+        meta = {  # the spawn-time meta Claude Code writes: a role stage names its slug
+            "agentType": role or "workflow-subagent",
+            "isBuiltIn": role is None,
+            "description": label,
+            "model": model,
+            "inWorkflowRun": True,
+        }
         (self.tdir / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta))
         self._progress(label, agent_id, "start", None)
         if on_start is not None:

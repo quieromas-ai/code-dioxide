@@ -6,6 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+# The event label of a script stage (setup, merge, interpret, verify): a generic agent Claude
+# Code spawns for a script's own work. Events only: the ``steps`` row keeps a null agent type.
+WORKFLOW_SUBAGENT = "workflow-subagent"
+
 _ATTEMPT = re.compile(r"@a\d+$")
 _ROUND = re.compile(r"-r\d+(?=-|$)")
 

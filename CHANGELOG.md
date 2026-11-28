@@ -52,6 +52,19 @@ All notable changes to code-dioxide. The format follows
   review and QA prompts say a run that executed zero tests is not a pass (fix the invocation and
   re-run, or record `not_verified`) and ask for `tests_executed` when the runner prints a count.
 
+### Fixed
+
+- `stage_started` / `stage_finished` events carry `agent_type` and `model` from the stage's
+  spawn-time meta (`agent-<id>.meta.json`) when the run's progress entry does not name them yet
+  (progress numbers still come first). A role stage gets its role slug and model, in its step
+  row as well. A script stage (setup, merge, interpret, verify) is labelled
+  `agent_type: "workflow-subagent"` in events; its `steps.agent_type` stays null, so `/stages`
+  `stage_agent`, the `stage_agent` group-bys and `/agents` gain no `workflow-subagent` row (its
+  `model` is stored). A missing, unreadable or malformed meta file leaves the values null.
+  Compat: a consumer that selected script stages with `agent_type IS NULL` on stage events must
+  switch to `agent_type = 'workflow-subagent'`. Events already stored are not rewritten: they keep
+  their nulls.
+
 ## 0.2.0 - 2026-11-28
 
 ### Breaking
