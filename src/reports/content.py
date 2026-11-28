@@ -10,18 +10,23 @@ progress, stage transcripts). A file retention removed is ``PRUNED_FIELD`` for t
 import asyncio
 import contextlib
 import json
+import os
+import re
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
-from src import debug
+from src import debug, journal
 from src.engine import TaskEngine
 from src.reports import events
 from src.reports.entities import NotFound, resolve_agent
 from src.reports.query import Filters, QueryError
-from src.runlocator import RunLocator, load_view
+from src.runlocator import RunLocator, TaskView, load_view
+from src.stage_measure import GIT_DIFF_TIMEOUT_S
+from src.stages import normalize_stage
 
 PRUNED_FIELD: dict[str, Any] = {"available": False, "reason": "pruned"}
 
@@ -191,12 +196,135 @@ async def stage_result(
             "label": label,
             "result_preview": PRUNED_FIELD if pruned and entry is None else preview,
             "result": PRUNED_FIELD if pruned and step is None else result,
+            "paths_unreviewed": _paths_unreviewed(engine, view, run, label, step),
         }
 
     found = await asyncio.to_thread(read)
     if found is None:
         raise NotFound(f"stage {label} of task {task_id} not found")
     return {**found, "files_changed": await _files_changed(db, task_id, label)}
+
+
+# A Read result prefixes each line with its number and a tab (``4\t+++ b/x.py``).
+_DIFF_HEADER = re.compile(r'^(?:[ ]*\d+\t)?\+\+\+ (?:"b/((?:[^"\\]|\\.)*)"|b/(.+?))\s*$', re.M)
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13}
+_ESCAPE = re.compile(r"\\([0-7]{3}|.)")
+
+
+def _unquote(quoted: str) -> str:
+    """A path git printed C-quoted (``core.quotePath``): ``\\NNN`` octal bytes (UTF-8), the
+    usual one-letter escapes, and ``\\"`` / ``\\\\``."""
+    out = bytearray()
+    pos = 0
+    for m in _ESCAPE.finditer(quoted):
+        out += quoted[pos : m.start()].encode()
+        code = m.group(1)
+        if len(code) == 3:
+            out.append(int(code, 8))
+        else:
+            out += bytes([_C_ESCAPES[code]]) if code in _C_ESCAPES else code.encode()
+        pos = m.end()
+    out += quoted[pos:].encode()
+    return out.decode("utf-8", errors="replace")
+
+
+def _diff_headers(text: str) -> set[str]:
+    """The ``<path>`` of every ``+++ b/<path>`` (or git-quoted ``+++ "b/<path>"``) line, also
+    behind a Read result's line-number prefix."""
+    return {_unquote(q) if q else plain for q, plain in _DIFF_HEADER.findall(text)}
+
+
+def _names_changed(
+    worktree: str | None, base: str | None, head: str | None
+) -> dict[str, str] | None:
+    """Path -> status of ``git diff --name-status --no-renames base...head`` of the worktree
+    (the paths of ``--name-only``); None when not knowable (no worktree, a missing ref, a
+    failing diff)."""
+    if not worktree or not base or not head or not os.path.isdir(worktree):
+        return None
+    try:
+        done = subprocess.run(
+            ["git", "-C", worktree, "diff", "--name-status", "--no-renames", f"{base}...{head}"],
+            capture_output=True, text=True, timeout=GIT_DIFF_TIMEOUT_S, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    found = {}
+    for line in done.stdout.splitlines():
+        status, _, path = line.partition("\t")
+        if status and path:
+            found[path] = status
+    return found
+
+
+def _evidence(calls: list[journal.ToolCall], worktree: str) -> set[str]:
+    """Paths the transcript shows were looked at: a diff header (``_diff_headers``) in any tool
+    result (a large Bash output is persisted to a file the stage then Reads), or a Read whose
+    ``file_path`` resolves to ``<worktree>/<path>``."""
+    root = os.path.normpath(worktree)
+    seen: set[str] = set()
+    for call in calls:
+        if call.result:
+            seen.update(_diff_headers(call.result))
+        file_path = call.input.get("file_path")
+        if call.name == "Read" and isinstance(file_path, str) and os.path.isabs(file_path):
+            path = os.path.normpath(file_path)
+            if path.startswith(root + os.sep):
+                seen.add(os.path.relpath(path, root))
+    return seen
+
+
+def _uncovered(listed: dict[str, str], coverage: list[Any], evidence: set[str]) -> list[str]:
+    """Listed paths (path -> git status) without a coverage entry that holds: ``reviewed`` with
+    transcript evidence, or ``skipped`` with a reason for a path the branch did not add (an
+    added file, a new test in particular, is reviewed as code)."""
+    entries = {
+        e["path"]: e for e in coverage if isinstance(e, dict) and isinstance(e.get("path"), str)
+    }
+
+    def covered(path: str) -> bool:
+        entry = entries.get(path, {})
+        if entry.get("status") == "skipped":
+            reason = entry.get("reason")
+            return listed[path] != "A" and isinstance(reason, str) and bool(reason.strip())
+        return entry.get("status") == "reviewed" and path in evidence
+
+    return [path for path in listed if not covered(path)]
+
+
+def _paths_unreviewed(
+    engine: TaskEngine,
+    view: TaskView,
+    run: RunLocator,
+    label: str,
+    step: journal.JournalStep | None,
+) -> list[str] | None:
+    """For a review stage, the paths of ``git diff --name-only base...head`` (head: the
+    worktree head recorded when the step completed, else the branch) its declared ``coverage``
+    and its transcript (``journal.step_source``) do not show as reviewed (``_uncovered``). A
+    warning, computed on read; None for other stages and when not knowable (a result without
+    ``coverage``, no worktree, no transcript)."""
+    if not normalize_stage(label).startswith("review-") or step is None:
+        return None
+    coverage = step.result.get("coverage") if isinstance(step.result, dict) else None
+    if not isinstance(coverage, list):
+        return None
+    task = view.task
+    row = next((s for s in view.steps if s["label"] == label), {})
+    listed = _names_changed(task.worktree, task.base_branch, row.get("git_head") or task.branch)
+    if listed is None or task.worktree is None:
+        return None
+    source = journal.step_source(
+        task.cwd or ".", task.session_id, run.ref.run_id if run.ref else None,
+        engine.settings.claude_home, step.agent_id, engine.runstore.step_copy_path(task.id, label),
+        run.ref.transcript_dir if run.ref else None,
+    )  # fmt: skip
+    calls = journal.step_tool_calls(source, step.agent_id)
+    if calls is None:
+        return None
+    return _uncovered(listed, coverage, _evidence(calls, task.worktree))
 
 
 async def _files_changed(db: aiosqlite.Connection, task_id: str, label: str) -> Any:

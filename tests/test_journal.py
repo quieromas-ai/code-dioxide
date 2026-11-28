@@ -10,6 +10,10 @@ real Claude Code 2.1.328 workflow runs (Phase 0 evidence):
 * ``journal_killed.jsonl``: an interrupted run (a step started, never finished);
 * ``journal_restarted.jsonl`` + ``run_restarted.json``: the same run after resume (that step
   started twice, with a new agent id).
+
+``review_stage_transcript.jsonl`` is a trimmed, sanitised stage transcript in the shape of a
+live reviewer's (assistant ``tool_use`` blocks, user ``tool_result`` blocks; a Read result has
+no ``is_error`` key).
 """
 
 import json
@@ -25,6 +29,7 @@ import pytest
 from src.classify import Outcome, classify
 from src.journal import (
     JournalStep,
+    ToolCall,
     cached_label,
     find_run_id,
     last_activity,
@@ -35,6 +40,7 @@ from src.journal import (
     session_dir,
     slug,
     step_times,
+    step_tool_calls,
     step_transcript_path,
     steps_in,
     workflow_run_dir,
@@ -539,3 +545,45 @@ def test_step_times_truncated_last_line_is_none(tmp_path: Path) -> None:
     first, last = step_times(transcript)
     assert first == datetime(2026, 1, 2, 19, 40, 1, tzinfo=UTC).timestamp()
     assert last is None
+
+
+REVIEW_TRANSCRIPT = FIXTURES / "review_stage_transcript.jsonl"
+
+
+def test_step_tool_calls_pairs_uses_with_results() -> None:
+    calls = step_tool_calls(REVIEW_TRANSCRIPT, "a0c1review")
+    assert calls is not None
+    assert [(c.id, c.name) for c in calls] == [
+        ("toolu_01name", "Bash"), ("toolu_02stat", "Bash"), ("toolu_03diff", "Bash"),
+        ("toolu_04fail", "Bash"), ("toolu_05read", "Read"), ("toolu_06out", "StructuredOutput"),
+    ]  # fmt: skip
+    first, failed, read = calls[0], calls[3], calls[4]
+    assert first.input["command"].endswith("diff --name-only main...dioxide/feature-t1")
+    assert first.result == "docs/openapi.json\nsrc/app.py\ntests/test_app.py"
+    assert first.is_error is False
+    assert failed.is_error is True and "fatal:" in (failed.result or "")
+    assert read.input == {"file_path": "/srv/dioxide/worktrees/t-1/src/app.py"}
+    assert read.is_error is None and (read.result or "").startswith("1\tdef run()")
+
+
+def test_step_tool_calls_without_result_list_and_repeated_blocks(tmp_path: Path) -> None:
+    use = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+    turn = {"type": "assistant", "message": {"id": "m1", "content": [use]}}
+    text = {"type": "text", "text": "x"}
+    done = {"type": "tool_result", "tool_use_id": "t2", "content": [text, text]}
+    path = _write_records(tmp_path / "agent-a1.jsonl", [
+        turn, turn,  # one turn written once per content block
+        {"type": "assistant", "message": {"id": "m2", "content": [{**use, "id": "t2"}]}},
+        {"type": "user", "message": {"content": [done]}},
+        {"type": "user", "message": {"content": "plain prompt"}},
+    ])  # fmt: skip
+    path.write_text(path.read_text() + "{not json\n", encoding="utf-8")
+    assert step_tool_calls(path) == [
+        ToolCall("t1", "Bash", {"command": "ls"}, None, None),  # no result written yet
+        ToolCall("t2", "Bash", {"command": "ls"}, "x\nx", None),
+    ]
+
+
+def test_step_tool_calls_unreadable_or_other_agent(tmp_path: Path) -> None:
+    assert step_tool_calls(tmp_path / "missing.jsonl") is None
+    assert step_tool_calls(REVIEW_TRANSCRIPT, "a-previous") is None

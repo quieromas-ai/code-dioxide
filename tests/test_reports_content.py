@@ -1,5 +1,6 @@
 import json
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 
@@ -7,6 +8,9 @@ import pytest
 
 from src import runlocator
 from src.auth import Access
+from src.database import write_tx
+from src.journal import ToolCall
+from src.reports.content import _evidence
 from tests.helpers import Env
 from tests.reports_fixture import client_as, insert_attempt, insert_event, insert_step, insert_task
 from tests.test_debug import SK
@@ -104,6 +108,7 @@ async def test_stage_result_and_transcript(reports: Env) -> None:
             await client.get("/api/v1/tasks/w1/stages/implement@a1/transcript?limit=1")
         ).json()
     assert result["result_preview"] == "done…" and result["result"]["ok"] is True
+    assert result["paths_unreviewed"] is None  # not a review stage
     assert SK not in json.dumps(result)
     assert len(transcript["entries"]) == 1 and transcript["next_cursor"]
     assert SK not in json.dumps(transcript)
@@ -207,3 +212,159 @@ async def test_transcript_route_parses_streams_off_the_loop(
         await client.get("/api/v1/tasks/w1/stages/implement@a1/transcript")
         await client.get("/api/v1/tasks/w1/prompts")
     assert seen and not any(seen)
+
+
+FIXTURE_WORKTREE = "/srv/dioxide/worktrees/t-1"
+REVIEW = "review-r1-rev-a"
+REVIEW_TRANSCRIPT = Path(__file__).parent / "fixtures" / "review_stage_transcript.jsonl"
+COVERAGE = [
+    {"path": "docs/openapi.json", "status": "skipped", "reason": "generated"},
+    {"path": "src/app.py", "status": "reviewed", "reason": ""},
+    {"path": "tests/test_app.py", "status": "reviewed", "reason": ""},
+]
+READ_TEST = {"type": "assistant", "agentId": "a0c1review", "message": {"id": "msg_07", "content": [
+    {"type": "tool_use", "id": "toolu_07read", "name": "Read",
+     "input": {"file_path": f"{FIXTURE_WORKTREE}/tests/../tests/test_app.py"}},
+]}}  # fmt: skip
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+
+
+def _branch_repo(repo: Path) -> None:
+    """main: src/app.py and a generated docs/openapi.json; the feature branch changes both and
+    adds a test file."""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "openapi.json").write_text("{}\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "dioxide/feature-t1")
+    (repo / "src" / "app.py").write_text("def run():\n    return 2\n")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_run(): ...\n")
+    (repo / "docs" / "openapi.json").write_text('{"paths": {}}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "feature")
+
+
+async def plant_review(
+    env: Env, tmp_path: Path, result: dict[str, object], extra: list[str] | None = None
+) -> Path:
+    """A completed lifecycle task whose review stage ran on a real worktree; the stage
+    transcript is the fixture with its worktree path pointed at that repo."""
+    repo = tmp_path / "worktree"
+    _branch_repo(repo)
+    await insert_task(
+        "r1", kind="lifecycle", agent="lead", status="completed", session_id="s1",
+        run_id="wf_1", base_branch="main", branch="dioxide/feature-t1", worktree=str(repo),
+    )  # fmt: skip
+    await insert_attempt("r1", 1, ended_at=1.0)
+    await insert_step("r1", REVIEW, phase="Review", status="completed", agent_id="a0c1review")
+    store = env.engine.runstore
+    jsonl(store.task_dir("r1") / "journal.jsonl", [
+        {"type": "started", "key": "k1", "label": REVIEW, "agentId": "a0c1review",
+         "phase": "Review"},
+        {"type": "result", "key": "k1", "agentId": "a0c1review", "result": result},
+    ])  # fmt: skip
+    text = REVIEW_TRANSCRIPT.read_text(encoding="utf-8") + "".join(e + "\n" for e in extra or [])
+    copy = store.step_copy_path("r1", REVIEW)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(text.replace(FIXTURE_WORKTREE, str(repo)), encoding="utf-8")
+    return repo
+
+
+async def _unreviewed(env: Env) -> object:
+    async with client_as(env, Access.content) as client:
+        response = await client.get(f"/api/v1/tasks/r1/stages/{REVIEW}/result")
+    assert response.status_code == 200, response.text
+    return response.json()["paths_unreviewed"]
+
+
+def _review(coverage: object) -> dict[str, object]:
+    return {"verdict": "approve", "findings": [], "coverage": coverage}
+
+
+async def test_review_that_skipped_the_added_test_lists_it(reports: Env, tmp_path: Path) -> None:
+    # The fixture review saw tests/test_app.py only in --stat output, then narrowed the diff.
+    await plant_review(reports, tmp_path, _review(COVERAGE))
+    assert await _unreviewed(reports) == ["tests/test_app.py"]
+
+
+async def test_full_review_has_nothing_unreviewed(reports: Env, tmp_path: Path) -> None:
+    await plant_review(reports, tmp_path, _review(COVERAGE), [json.dumps(READ_TEST)])
+    assert await _unreviewed(reports) == []
+
+
+@pytest.mark.parametrize(
+    ("coverage", "unreviewed"),
+    [
+        (COVERAGE[1:], ["docs/openapi.json"]),  # no entry
+        ([{**COVERAGE[0], "reason": ""}, *COVERAGE[1:]], ["docs/openapi.json"]),  # no reason
+        # A file the branch added is reviewed as code: skipping it never covers it.
+        (
+            [*COVERAGE[:2], {**COVERAGE[2], "status": "skipped", "reason": "fake"}],
+            ["tests/test_app.py"],
+        ),
+    ],
+)
+async def test_coverage_entries_are_checked(
+    reports: Env, tmp_path: Path, coverage: list[dict[str, str]], unreviewed: list[str]
+) -> None:
+    await plant_review(reports, tmp_path, _review(coverage), [json.dumps(READ_TEST)])
+    assert await _unreviewed(reports) == unreviewed
+
+
+async def test_unreviewed_paths_use_the_recorded_head(reports: Env, tmp_path: Path) -> None:
+    repo = await plant_review(reports, tmp_path, _review(COVERAGE))
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "main"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    async with write_tx() as db:  # the review saw the branch before the feature commit
+        await db.execute("UPDATE steps SET git_head = ? WHERE task_id = 'r1'", (base,))
+    assert await _unreviewed(reports) == []
+
+
+async def test_unreviewed_paths_not_knowable_are_null(reports: Env, tmp_path: Path) -> None:
+    await plant_review(reports, tmp_path, {"verdict": "approve", "findings": []})
+    assert await _unreviewed(reports) is None  # a result without coverage
+
+
+async def test_unreviewed_paths_without_worktree_are_null(reports: Env, tmp_path: Path) -> None:
+    repo = await plant_review(reports, tmp_path, _review(COVERAGE))
+    shutil.rmtree(repo)
+    assert await _unreviewed(reports) is None
+
+
+async def test_unreviewed_paths_of_pruned_transcript_are_null(reports: Env, tmp_path: Path) -> None:
+    await plant_review(reports, tmp_path, _review(COVERAGE))
+    reports.engine.runstore.step_copy_path("r1", REVIEW).unlink()
+    assert await _unreviewed(reports) is None
+
+
+def _result(name: str, text: str, **args: str) -> ToolCall:
+    return ToolCall("t", name, args, text, None)
+
+
+def test_diff_header_in_any_tool_result_is_evidence() -> None:
+    # A large Bash diff is persisted to a tool-results file; the reviewer Reads that file.
+    persisted = _result(
+        "Read", "1\tdiff --git a/x.py b/x.py\n2\tindex 1111111..2222222 100644\n"
+        "3\t--- a/x.py\n4\t+++ b/x.py\n5\t@@ -1 +1 @@\n",
+        file_path="/srv/session/tool-results/b1.txt",
+    )  # fmt: skip
+    assert _evidence([persisted], FIXTURE_WORKTREE) == {"x.py"}
+    assert _evidence([_result("Grep", "+++ b/y.py")], FIXTURE_WORKTREE) == {"y.py"}
+
+
+def test_quoted_diff_header_is_unquoted() -> None:
+    text = '+++ "b/docs/a b\\303\\251.md"\n+++ "b/q\\"t\\\\\\tx.py"\n'
+    assert _evidence([_result("Bash", text)], FIXTURE_WORKTREE) == {
+        "docs/a b\u00e9.md", 'q"t\\\tx.py',
+    }  # fmt: skip

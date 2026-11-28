@@ -4,6 +4,24 @@ All notable changes to code-dioxide. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: a minor release may break).
 
+## 0.2.1 - Unreleased
+
+### Changed
+
+- Lifecycle review stages (tasks first launched on this release): the reviewer lists paths with
+  `git diff --name-only base...branch`, may not narrow the diff by pathspec, and reviews added
+  files (new tests included) as code. The review result requires
+  `coverage: [{path, status: reviewed|skipped, reason?}]`, one entry per listed path (a skip
+  needs a reason). Runs keep their frozen script copy, so tasks already in flight are
+  unaffected.
+
+### Added
+
+- `GET /api/v1/tasks/{id}/stages/{label}/result`: `paths_unreviewed` for review stages, the
+  changed paths that the declared `coverage` and the stage transcript (a `+++ b/<path>` diff
+  header or a Read of the file) do not show as reviewed; a file the branch added counts as
+  unreviewed when skipped. A warning, computed on read; null when not knowable.
+
 ## 0.2.0 - 2026-11-28
 
 ### Breaking

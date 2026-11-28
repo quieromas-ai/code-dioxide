@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import pytest
 
 from tests.workflow.run import run_workflow
@@ -20,8 +21,9 @@ PLAN = {"steps": ["add the thing"], "acceptance": ["thing works"], "needs_deploy
 SETUP = {"head_sha": "base0", "reused": False, "exit_code": 0}
 IMPL = {"commits": ["c1"], "tests_green": True, "head_sha": "h-impl"}
 FIX = {"commits": ["c2"], "tests_green": True, "head_sha": "h-fix"}
-APPROVE = {"verdict": "approve", "findings": []}
-CHANGES = {"verdict": "changes", "findings": ["rename foo"]}
+COVERAGE = [{"path": "src/thing.py", "status": "reviewed", "reason": ""}]
+APPROVE = {"verdict": "approve", "findings": [], "coverage": COVERAGE}
+CHANGES = {"verdict": "changes", "findings": ["rename foo"], "coverage": COVERAGE}
 GREEN = {"gate": "green", "failures": [], "evidence": "all passed", "head_sha": "h-qa"}
 RED = {"gate": "red", "failures": ["test_bar fails"], "evidence": "1 failed", "head_sha": "h-x"}
 DEPLOYED = {"deployed": True, "health_checks": ["health ok"]}
@@ -299,6 +301,33 @@ def test_no_deploy_without_deployer() -> None:
     out = _run(_args(), no_need)
     assert "deploy" not in _labels(out)
     assert out["return"]["status"] == "completed"
+
+
+def test_review_prompt_states_the_coverage_contract() -> None:
+    review = _call(_run(_args(), _responses()), "review-r1-rev-a")["prompt"]
+    assert f"git -C '{WORKTREE}' diff --name-only 'main...dioxide/feature-t1'" in review
+    assert "Do not narrow that diff by pathspec" in review
+    assert "tests, fakes and other non-production paths are in scope" in review
+    assert "Every listed path gets a coverage entry" in review
+    assert "Files added on the branch (git status A), including new test files" in review
+    assert "--stat output is not a review of it" in review
+    assert "A generated file may be skipped with a reason" in review
+
+
+def test_review_schema_requires_coverage() -> None:
+    schema = _call(_run(_args(), _responses()), "review-r1-rev-a")["schema"]
+    jsonschema.validate(APPROVE, schema)
+    skipped = {"path": "docs/openapi.json", "status": "skipped", "reason": "generated"}
+    jsonschema.validate(APPROVE | {"coverage": [*COVERAGE, skipped]}, schema)
+    jsonschema.validate(APPROVE | {"coverage": [{"path": "a.py", "status": "reviewed"}]}, schema)
+    for bad in (
+        {"verdict": "approve", "findings": []},
+        APPROVE | {"coverage": [{"path": "a.py", "status": "glanced", "reason": ""}]},
+        APPROVE | {"coverage": [{"path": "a.py", "reason": "generated"}]},
+        APPROVE | {"coverage": [{"status": "reviewed"}]},
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(bad, schema)
 
 
 def test_review_loop_then_approve() -> None:

@@ -135,10 +135,18 @@ the `data` fields kept outside admin scope:
 **Content**: `/agents/{id}/prompt` `{"id", "model", "effort", "tools", "disallowed_tools",
 "system_prompt"}`; `/tasks/{id}/prompts` `{"task", "description", "input_context", "args",
 "workflow_script", "agents": [{"n", "definitions"}], "stages": [{"label", "prompt_preview",
-"prompt"}]}`; `/stages/{label}/result` `{"label", "result_preview", "result", "files_changed"}`
+"prompt"}]}`; `/stages/{label}/result` `{"label", "result_preview", "result", "files_changed",
+"paths_unreviewed"}`
 (`files_changed`: `[{"status", "path"}]` from the server's `git diff --name-status --no-renames`
 between the worktree head recorded at the previous completed step and at this one: steps
 completing together or in parallel share it, a merge or rebase lists everything the head moved
-by; `[]` when the head did not move; null when not knowable, e.g. the first completed step);
+by; `[]` when the head did not move; null when not knowable, e.g. the first completed step;
+`paths_unreviewed`, review stages only, a warning computed on read: the paths of the server's
+`git diff --name-only --no-renames base...head` (head: the worktree head recorded when the step
+completed, else the branch) without a `coverage` entry of the result that holds, i.e. `reviewed`
+with transcript evidence (a `+++ b/<path>` diff header, git-quoted or not, in any tool result,
+or a Read of `<worktree>/<path>`) or `skipped` with a reason for a path the branch did not
+add (an added file, a new test in particular, is reviewed as code: skipping it is listed); `[]` when every path is covered; null for other
+stages and when not knowable: no worktree, no stage transcript, a result without `coverage`);
 `/stages/{label}/transcript` `{"entries", "next_cursor", "done"}`; `/tasks/{id}/summary`
 `{"task", "summary", "generated_at", "basis_at", "cached", "cost_usd", "tokens"}`.

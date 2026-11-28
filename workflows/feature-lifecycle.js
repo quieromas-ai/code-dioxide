@@ -64,14 +64,30 @@ const IMPLEMENT_SCHEMA = {
   required: ["commits", "tests_green", "head_sha"],
 };
 
+// One entry per path of `git diff --name-only base...branch`: reviewed (its diff or the file was
+// read) or skipped with a reason (e.g. a generated file).
+const COVERAGE = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      status: { enum: ["reviewed", "skipped"] },
+      reason: { type: "string" },
+    },
+    required: ["path", "status"],
+  },
+};
+
 const REVIEW_SCHEMA = {
   type: "object",
   properties: {
     verdict: { enum: ["approve", "changes"] },
     findings: STRINGS,
+    coverage: COVERAGE,
     needs_human: QUESTION,
   },
-  required: ["verdict", "findings"],
+  required: ["verdict", "findings", "coverage"],
 };
 
 const QA_SCHEMA = {
@@ -313,9 +329,15 @@ function fixPrompt(kind, plan, items) {
 
 function reviewPrompt(plan) {
   return prompt(
-    `Stage: review. Review the change \`git -C ${sh(A.worktree)} diff ` +
-      `${sh(`${A.base_branch}...${A.branch}`)}\` against the task in ${BRIEF} and the plan. ` +
-      "Do not modify files or commits. Return approve, or changes with concrete findings.",
+    `Stage: review. List the changed paths with \`git -C ${sh(A.worktree)} diff --name-only ` +
+      `${sh(`${A.base_branch}...${A.branch}`)}\` and review the change \`git -C ` +
+      `${sh(A.worktree)} diff ${sh(`${A.base_branch}...${A.branch}`)}\` against the task in ` +
+      `${BRIEF} and the plan. Do not narrow that diff by pathspec: tests, fakes and other ` +
+      "non-production paths are in scope. Every listed path gets a coverage entry. Files added " +
+      "on the branch (git status A), including new test files, are reviewed as code. Seeing a " +
+      "path in --stat output is not a review of it: open its diff or read the file. A generated " +
+      "file may be skipped with a reason. Do not modify files or commits. Return approve, or " +
+      "changes with concrete findings, and the coverage.",
     planSection(plan),
     guidanceSection(),
   );

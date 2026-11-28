@@ -458,6 +458,78 @@ def step_usage(transcript: Path, agent_id: str | None = None) -> dict[str, Stage
     return {model: StageModelUsage(*values) for model, values in sorted(sums.items())}
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool use of a stage transcript with its result: the ``tool_result`` text (its text
+    blocks joined by newlines) and ``is_error`` (None when the record has no such key), or both
+    None while no result is written."""
+
+    id: str
+    name: str
+    input: dict[str, Any]
+    result: str | None
+    is_error: bool | None
+
+
+def _blocks(record: Any, kind: str) -> list[dict[str, Any]]:
+    """The ``message.content`` blocks of type ``kind`` of one transcript record."""
+    message = record.get("message") if isinstance(record, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind]
+
+
+def _result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            b["text"] for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        )  # fmt: skip
+    return ""
+
+
+def step_tool_calls(transcript: Path, agent_id: str | None = None) -> list[ToolCall] | None:
+    """The tool calls of a stage transcript in one pass, in first-use order: assistant
+    ``tool_use`` blocks (once per id; a turn is repeated per content block) joined with the user
+    ``tool_result`` blocks by ``tool_use_id``. None when the transcript is unreadable or belongs
+    to another agent than ``agent_id`` (as ``step_usage``); unparseable lines are skipped."""
+    uses: dict[str, tuple[str, dict[str, Any]]] = {}
+    results: dict[str, tuple[str, bool | None]] = {}
+    try:
+        with transcript.open("rb") as handle:
+            for line in handle:
+                if b'"tool_' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                kind = record.get("type") if isinstance(record, dict) else None
+                if kind == "assistant":
+                    owner = record.get("agentId")
+                    if agent_id is not None and isinstance(owner, str) and owner != agent_id:
+                        return None
+                    for block in _blocks(record, "tool_use"):
+                        use_id, name, args = block.get("id"), block.get("name"), block.get("input")
+                        if isinstance(use_id, str) and isinstance(name, str):
+                            uses[use_id] = (name, args if isinstance(args, dict) else {})
+                elif kind == "user":
+                    for block in _blocks(record, "tool_result"):
+                        use_id, error = block.get("tool_use_id"), block.get("is_error")
+                        if isinstance(use_id, str):
+                            flag = error if isinstance(error, bool) else None
+                            results[use_id] = (_result_text(block.get("content")), flag)
+    except OSError:
+        return None
+    return [
+        ToolCall(use_id, name, args, *results.get(use_id, (None, None)))
+        for use_id, (name, args) in uses.items()
+    ]
+
+
 def step_source(
     cwd: str,
     session_id: str | None,
