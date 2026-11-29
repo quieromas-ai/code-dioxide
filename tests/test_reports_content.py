@@ -392,6 +392,48 @@ def _bash(
     return [json.dumps(r) for r in records]
 
 
+def _deleted_diff_use(use_id: str, output: str) -> list[str]:
+    return _bash(use_id, "git diff main...dioxide/feature-t1 -- docs", output)
+
+
+DELETED_DIFF = (
+    "diff --git a/docs/openapi.json b/docs/openapi.json\ndeleted file mode 100644\n"
+    "--- a/docs/openapi.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-{}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "unreviewed"),
+    [
+        ([], ["docs/openapi.json"]),  # a deleted file seen nowhere
+        (_deleted_diff_use("d1", DELETED_DIFF), []),  # its `--- a/` header is the evidence
+        (
+            _deleted_diff_use(
+                "d2", DELETED_DIFF.replace("a/docs", '"a/docs').replace("json\n+++", 'json"\n+++')
+            ),
+            [],
+        ),  # quoted header
+    ],
+)
+async def test_deleted_path_is_evidenced_by_its_old_side_header(
+    reports: Env, tmp_path: Path, extra: list[str], unreviewed: list[str]
+) -> None:
+    repo = await plant_review(
+        reports, tmp_path, _review([{**COVERAGE[0], "status": "reviewed"}, *COVERAGE[1:]]),
+        [json.dumps(READ_TEST), *extra],
+    )  # fmt: skip
+    _git(repo, "rm", "-q", "docs/openapi.json")
+    _git(repo, "commit", "-qm", "drop generated file")
+    assert await _unreviewed(reports) == unreviewed
+
+
+def test_old_side_header_is_evidence_only_for_deleted_paths() -> None:
+    text = "--- a/x.py\n+++ b/x.py\n--- a/gone.py\n+++ /dev/null\n--- a/z.py\n"
+    calls = [_result("Bash", text)]
+    assert _evidence(calls, FIXTURE_WORKTREE) == {"x.py"}
+    assert _evidence(calls, FIXTURE_WORKTREE, {"gone.py"}) == {"x.py", "gone.py"}
+
+
 NO_CHECKS: dict[str, object] = {"verdict": "approve", "findings": [], "coverage": COVERAGE}
 UNIT = [*_bash("u1", "ruff check ."), *_bash("u2", "run-tests tests/unit -q", "12 passed")]
 CLAIM = {"command": "run-tests tests/integrations/test_activity.py", "result": "pass",

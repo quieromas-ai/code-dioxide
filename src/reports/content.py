@@ -13,7 +13,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -207,7 +207,9 @@ async def stage_result(
 
 
 # A Read result prefixes each line with its number and a tab (``4\t+++ b/x.py``).
-_DIFF_HEADER = re.compile(r'^(?:[ ]*\d+\t)?\+\+\+ (?:"b/((?:[^"\\]|\\.)*)"|b/(.+?))\s*$', re.M)
+_HEADER_TEMPLATE = r'^(?:[ ]*\d+\t)?{mark} (?:"{side}/((?:[^"\\]|\\.)*)"|{side}/(.+?))\s*$'
+_DIFF_HEADER = re.compile(_HEADER_TEMPLATE.format(mark=r"\+\+\+", side="b"), re.M)
+_OLD_DIFF_HEADER = re.compile(_HEADER_TEMPLATE.format(mark="---", side="a"), re.M)
 _C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13}
 _ESCAPE = re.compile(r"\\([0-7]{3}|.)")
 
@@ -229,10 +231,11 @@ def _unquote(quoted: str) -> str:
     return out.decode("utf-8", errors="replace")
 
 
-def _diff_headers(text: str) -> set[str]:
+def _diff_headers(text: str, old: bool = False) -> set[str]:
     """The ``<path>`` of every ``+++ b/<path>`` (or git-quoted ``+++ "b/<path>"``) line, also
-    behind a Read result's line-number prefix."""
-    return {_unquote(q) if q else plain for q, plain in _DIFF_HEADER.findall(text)}
+    behind a Read result's line-number prefix; ``old``: of the ``--- a/<path>`` lines instead."""
+    found = (_OLD_DIFF_HEADER if old else _DIFF_HEADER).findall(text)
+    return {_unquote(q) if q else plain for q, plain in found}
 
 
 def _names_changed(
@@ -260,15 +263,19 @@ def _names_changed(
     return found
 
 
-def _evidence(calls: list[journal.ToolCall], worktree: str) -> set[str]:
+def _evidence(
+    calls: list[journal.ToolCall], worktree: str, deleted: Collection[str] = ()
+) -> set[str]:
     """Paths the transcript shows were looked at: a diff header (``_diff_headers``) in any tool
     result (a large Bash output is persisted to a file the stage then Reads), or a Read whose
-    ``file_path`` resolves to ``<worktree>/<path>``."""
+    ``file_path`` resolves to ``<worktree>/<path>``. A path in ``deleted`` has no ``+++ b/``
+    header, so its ``--- a/<path>`` header counts too."""
     root = os.path.normpath(worktree)
     seen: set[str] = set()
     for call in calls:
         if call.result:
             seen.update(_diff_headers(call.result))
+            seen.update(_diff_headers(call.result, old=True) & set(deleted))
         file_path = call.input.get("file_path")
         if call.name == "Read" and isinstance(file_path, str) and os.path.isabs(file_path):
             path = os.path.normpath(file_path)
@@ -334,7 +341,8 @@ def _paths_unreviewed(
     calls = _stage_calls(engine, view, run, label, step)
     if calls is None:
         return None
-    return _uncovered(listed, coverage, _evidence(calls, task.worktree))
+    deleted = {path for path, status in listed.items() if status == "D"}
+    return _uncovered(listed, coverage, _evidence(calls, task.worktree, deleted))
 
 
 # ``checks`` sources a Bash command in the transcript has to back; ``reused`` and
