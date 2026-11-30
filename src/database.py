@@ -54,7 +54,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at REAL NOT NULL,
     model_fallback_applied INTEGER NOT NULL DEFAULT 0,
     -- why the next launch resumes or restarts (tasks.RESUME_CAUSES); NULL before any
-    resume_cause {RESUME_CAUSE_DECL}
+    resume_cause {RESUME_CAUSE_DECL},
+    -- who asked: the submitter's declared name (src/reports/textfields.normalize_submitter)
+    submitted_by TEXT,
+    -- an explicit one-line title given at submit; reports derive one from description without it
+    title TEXT,
+    -- the agent's latest assistant line (capped, redacted) and when it was seen (ISO 8601)
+    progress_note TEXT,
+    progress_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS attempts (
@@ -191,11 +198,15 @@ CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks (completed_at);
 """
 
 # Bump on every schema change and migrate in `_check_version`.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 STEP_USAGE_COLUMNS = (
     ("billed_input_tokens", "INTEGER"), ("billed_output_tokens", "INTEGER"),
     ("billed_cache_read_tokens", "INTEGER"), ("billed_cache_write_tokens", "INTEGER"),
     ("turns", "INTEGER"), ("files_changed_json", "TEXT"),
+)  # fmt: skip
+TASK_OBSERVABILITY_COLUMNS = (
+    ("submitted_by", "TEXT"), ("title", "TEXT"), ("progress_note", "TEXT"),
+    ("progress_at", "TEXT"),
 )  # fmt: skip
 STAGE_COLUMNS = (
     ("agent_type", "TEXT"), ("model", "TEXT"), ("stage_tokens", "INTEGER"),
@@ -314,6 +325,9 @@ async def _check_version(conn: aiosqlite.Connection) -> None:
     if 1 <= version < 11:  # v11: steps billed usage and files changed (step_models: SCHEMA)
         for column, decl in STEP_USAGE_COLUMNS:
             await _add_column(conn, "steps", column, decl)
+    if 1 <= version < 12:  # v12: tasks submitted_by, title, progress_note, progress_at
+        for column, decl in TASK_OBSERVABILITY_COLUMNS:
+            await _add_column(conn, "tasks", column, decl)
     if version < SCHEMA_VERSION:
         await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

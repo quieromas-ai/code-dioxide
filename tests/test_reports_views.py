@@ -12,7 +12,8 @@ SECRET = "PLANTED-SECRET-XYZ"
 async def plant(task_id: str = "t1") -> str:
     output = {"text": SECRET, "return": {"x": SECRET}, "tokens_used": 5, "cost_usd": 0.1}
     await insert_task(
-        task_id, kind="lifecycle", description=SECRET, error=SECRET, status="needs_human",
+        task_id, kind="lifecycle", description=f"Headline\n{SECRET}", error=SECRET,
+        status="needs_human",
         output_json=json.dumps(output), question_json=json.dumps({"q": SECRET}),
         branch=SECRET, worktree=f"/w/{SECRET}", created_at=1.0,
     )  # fmt: skip
@@ -33,6 +34,9 @@ async def test_reports_scope_strips_free_text(env: Env) -> None:
     assert set(listed) == {"tasks", "count", "next_cursor"}
     (row,) = listed["tasks"]
     assert set(row) <= set(LIST_ROW_KEYS) and row["cost_usd"] == 0.1
+    # the first line is the title; the rest of the description and the error stay out
+    assert row["title"] == status["title"] == "Headline"
+    assert row["error_summary"] is None and status["error_summary"] is None
     assert set(status) <= set(STATUS_KEYS)
     assert status["output"] == {"tokens_used": 5, "cost_usd": 0.1}
     assert status["status"] == "needs_human" and status["cost_complete"] is True

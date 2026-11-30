@@ -12,6 +12,9 @@ import aiosqlite
 from src import engine_lifecycle, recovery, stream, usage
 from src.database import get_db
 from src.logpager import iso
+from src.redact import Redactor
+from src.reports.query import submitter_clause
+from src.reports.textfields import TITLE_CAP, error_summary, one_line
 from src.tasks import Task
 
 if TYPE_CHECKING:
@@ -22,6 +25,25 @@ MAX_LIST_LIMIT = 100
 
 def iso_or_none(ts: float | None) -> str | None:
     return None if ts is None else iso(ts)
+
+
+ERROR_STATUSES = frozenset({"failed", "cancelled"})
+
+
+def observed_fields(task: Task, redactor: Redactor) -> dict[str, Any]:
+    """Who asked, the title, the latest progress line and the error line of a task, each one
+    line, redacted and capped (``src.reports.textfields``): what reports scope may show."""
+    title = one_line(task.title, TITLE_CAP, redactor) or one_line(
+        task.description, TITLE_CAP, redactor
+    )
+    failed = task.status in ERROR_STATUSES
+    return {
+        "submitted_by": task.submitted_by,
+        "title": title,
+        "progress_note": task.progress_note,  # stored capped and redacted (src.progress)
+        "progress_at": task.progress_at,
+        "error_summary": error_summary(task.error, redactor) if failed else None,
+    }
 
 
 def _encode_cursor(created_at: float, task_id: str) -> str:
@@ -80,6 +102,7 @@ async def status(engine: "TaskEngine", task_id: str) -> dict[str, Any]:
         "kill_reason": task.kill_reason,
         "recovery": _recovery(engine, task, waiting, ended_wait=ended_wait),
         "attempts_by_mode": await _attempts_by_mode(db, task.id),
+        **observed_fields(task, engine.redactor),
     }
 
 
@@ -254,9 +277,10 @@ async def list_tasks(
     since: float | None = None,
     until: float | None = None,
     task: str | None = None,
+    submitted_by: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """A page of tasks, newest first; ``since``/``until`` bound ``created_at``; ``task`` is one
-    task id (at most one row)."""
+    task id (at most one row); ``submitted_by``: any of these submitters (``none``: unrecorded)."""
     clauses: list[str] = []
     params: list[Any] = []
     if status:
@@ -272,6 +296,10 @@ async def list_tasks(
         if value is not None:
             clauses.append(clause)
             params.append(value)
+    if submitted_by is not None:
+        clause, values = submitter_clause("submitted_by", submitted_by)
+        clauses.append(clause)
+        params += values
     if agent:
         with suppress(KeyError):
             agent = engine.resolve(agent)
@@ -305,6 +333,7 @@ async def list_tasks(
             "cost_usd": costs.get(t.id, 0.0),
             "uncounted_attempts": uncounted.get(t.id, 0),
             "cost_complete": not uncounted.get(t.id, 0),
+            **observed_fields(t, engine.redactor),
         }
         for t in page
     ]  # fmt: skip

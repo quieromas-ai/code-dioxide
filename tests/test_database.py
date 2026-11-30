@@ -5,7 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from src.database import SCHEMA_VERSION, STEP_USAGE_COLUMNS, close_db, get_db, init_db, write_tx
+from src.database import (
+    SCHEMA_VERSION,
+    STEP_USAGE_COLUMNS,
+    TASK_OBSERVABILITY_COLUMNS,
+    close_db,
+    get_db,
+    init_db,
+    write_tx,
+)
 from src.tasks import Task
 
 EXPECTED_TABLES = {
@@ -110,7 +118,7 @@ async def test_write_tx_cancellation_leaves_connection_usable(db_path: Path, tic
 async def test_user_version_set_on_new_db(db_path: Path) -> None:
     async with get_db().execute("PRAGMA user_version") as cur:
         row = await cur.fetchone()
-    assert row is not None and row[0] == SCHEMA_VERSION == 11
+    assert row is not None and row[0] == SCHEMA_VERSION == 12
     await init_db(db_path)  # an existing current-version DB opens fine
 
 
@@ -181,11 +189,11 @@ async def test_fresh_database_created_at_current_version(tmp_path: Path) -> None
         await close_db()
 
 
-async def test_version_12_database_rejected(tmp_path: Path) -> None:
-    path = tmp_path / "v12.db"
+async def test_version_13_database_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "v13.db"
     with sqlite3.connect(path) as conn:
-        conn.execute("PRAGMA user_version = 12")
-    with pytest.raises(RuntimeError, match="schema version 12 is newer"):
+        conn.execute("PRAGMA user_version = 13")
+    with pytest.raises(RuntimeError, match="schema version 13 is newer"):
         await init_db(path)
 
 
@@ -553,3 +561,34 @@ async def test_events_type_at_index_serves_window_queries(tmp_path: Path) -> Non
     finally:
         await close_db()
     assert "idx_events_type_at" in plan, plan
+
+
+@pytest.mark.skipif(
+    sqlite3.sqlite_version_info < (3, 35, 0), reason="the fixture drops a column (SQLite 3.35+)"
+)
+async def test_version_11_database_migrated_to_12(tmp_path: Path) -> None:
+    """v12 adds the observability columns to tasks; an old row reads them as None."""
+    path = tmp_path / "v11.db"
+    await init_db(path)
+    await close_db()
+    with sqlite3.connect(path) as conn:
+        for column, _decl in TASK_OBSERVABILITY_COLUMNS:
+            conn.execute(f"ALTER TABLE tasks DROP COLUMN {column}")
+        conn.execute(
+            "INSERT INTO tasks (id, status, created_at, updated_at) VALUES ('t1', 'queued', 1, 1)"
+        )
+        conn.execute("PRAGMA user_version = 11")
+    await init_db(path)
+    try:
+        async with get_db().execute("SELECT * FROM tasks") as cur:
+            task = Task.from_row(await cur.fetchone())  # type: ignore[arg-type]
+        assert (task.submitted_by, task.title, task.progress_note, task.progress_at) == (
+            None, None, None, None,
+        )  # fmt: skip
+        await init_db(path)  # reopening the migrated DB is a no-op
+    finally:
+        await close_db()
+    fresh = tmp_path / "fresh.db"
+    await init_db(fresh)
+    await close_db()
+    assert await _schema(path) == await _schema(fresh)

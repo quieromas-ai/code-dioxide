@@ -8,9 +8,9 @@ unchanged.
 
 | Tool | Purpose |
 |---|---|
-| `delegate_task(agent, description, input_context?, priority=3, max_retries=0)` | Queue a task for an agent or a role alias; returns at once. |
+| `delegate_task(agent, description, input_context?, priority=3, max_retries=0, submitted_by?, title?)` | Queue a task for an agent or a role alias; returns at once. |
 | `check_task_status(task_id)` | Status, output, current stage, steps, resumes, question, cost, recovery state, attempts per launch mode. |
-| `prompt_agent(agent, message, context?, wait=true)` | Ad-hoc single task, never deduplicated; `wait` blocks up to 300 s. |
+| `prompt_agent(agent, message, context?, wait=true, submitted_by?, title?)` | Ad-hoc single task, never deduplicated; `wait` blocks up to 300 s. |
 | `get_agents(role?, status?)` | Configured agents, filtered by role or `idle`/`busy` (`busy`: running a task submitted to it; a lifecycle stage it runs inside another agent's task does not count, unlike `/api/v1/agents`). |
 | `get_active_agents()` | Agents running a task, and the queue depth. |
 | `answer_task(task_id, answer)` | Answer a lifecycle task in `needs_human`; it resumes in the same session. |
@@ -23,6 +23,13 @@ unchanged.
 `single` or `lifecycle`, `since` (inclusive) and `until` (exclusive) bound the creation time as ISO
 8601 or epoch seconds. An empty value means no filter. A bad `status`, `kind` or time, or `since`
 after `until`, returns `{"error": "..."}` instead of a list.
+
+`submitted_by` and `title` are dioxide's additions to `delegate_task` and `prompt_agent`, both
+optional. `submitted_by` says who asked (lowercase `[a-z0-9._-]`, at most 32 characters); without
+a valid one dioxide records the MCP client's `clientInfo.name`, else `unknown`. It is declared,
+not authenticated. `title` is a one-line name for the task; without it reports show the first
+line of the description. Both appear in the reporting API
+([reference](reporting-api-reference.md)).
 
 `priority` runs from 1 (lowest) to 5 (highest). `max_retries` adds resumes to the task's budget;
 a retry is always a resume of the same task, never a new task.

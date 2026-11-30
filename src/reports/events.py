@@ -62,7 +62,7 @@ EVENT_FIELDS: dict[str, frozenset[str]] = {
         {"label", "agent_type", "model", "status", "started_at", "finished_at"}
     ),
     "stage_started": frozenset({"label", "agent_type", "model", "started_at"}),
-    "submitted": frozenset({"agent"}),
+    "submitted": frozenset({"agent", "submitted_by"}),
     "sweep": frozenset({"policy", "trigger", "survivors_unconfirmed"}),
     "sweep_requeued": frozenset({"next_attempt_at", "streak"}),
     "sweep_survivors": frozenset(),
@@ -117,8 +117,11 @@ async def select_events(
     # Tasks are joined only when a task column is filtered: engine events have no task.
     task_filtered = any(
         v is not None
-        for v in (filters.agent, filters.task, filters.project, filters.status, filters.kind)
-    )
+        for v in (
+            filters.agent, filters.task, filters.project, filters.status, filters.kind,
+            filters.submitted_by,
+        )
+    )  # fmt: skip
     join = "JOIN tasks t ON t.id = e.task_id " if task_filtered else ""
     async with db.execute(
         f"SELECT e.id, e.at, e.task_id, e.type, e.data_json FROM events e {join}WHERE {cond} "

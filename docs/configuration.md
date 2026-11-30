@@ -15,7 +15,7 @@ after a change.
 | `DIOXIDE_HOST` / `DIOXIDE_PORT` | `127.0.0.1` / `8500` | Bind address. |
 | `DIOXIDE_AUTH_TOKEN` | none | Bearer token; required unless `auth_disabled`. |
 | `DIOXIDE_AUTH_DISABLED` | `false` | Turn authentication off (local development only). |
-| `DIOXIDE_REPORTS_TOKEN` | unset | Read-only token for numbers (see [Reporting API](reporting-api.md)). Must differ from the other tokens. |
+| `DIOXIDE_REPORTS_TOKEN` | unset | Read-only token for numbers, ids, names and four one-line text fields (see [Reporting API](reporting-api.md)). Must differ from the other tokens. |
 | `DIOXIDE_CONTENT_TOKEN` | unset | Read-only token for numbers and redacted text (see [Reporting API](reporting-api.md)). Must differ from the other tokens. |
 | `DIOXIDE_TRUST_LOOPBACK` | `false` | Accept loopback requests without a token (see [Security model](security-model.md)). |
 | `DIOXIDE_ALLOWED_HOSTS` | `[]` | Extra `Host` values the MCP endpoint accepts (needed behind a proxy or tunnel). |

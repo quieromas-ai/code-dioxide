@@ -19,6 +19,7 @@ STATUSES = frozenset({"queued", "running", "needs_human"}) | TERMINAL
 KINDS = frozenset({KIND_SINGLE, KIND_LIFECYCLE})
 Bucket = Literal["none", "hour", "day"]
 _BUCKET_S = {"hour": 3600, "day": 86400}
+NO_SUBMITTER = "none"  # the submitted_by filter value matching tasks with none recorded
 
 
 class QueryError(ValueError):
@@ -44,6 +45,26 @@ class Filters:
     since: float | None = None
     until: float | None = None
     stage_agent: str | None = None
+    submitted_by: tuple[str, ...] | None = None
+
+
+def parse_submitters(value: str | None) -> tuple[str, ...] | None:
+    """``submitted_by``: comma-separated names; ``none`` matches tasks with none recorded."""
+    if value is None:
+        return None
+    names = tuple(dict.fromkeys(n.strip().lower() for n in value.split(",") if n.strip()))
+    if not names:
+        raise QueryError("submitted_by must name at least one submitter (or none)")
+    return names
+
+
+def submitter_clause(column: str, names: tuple[str, ...]) -> tuple[str, list[Any]]:
+    """SQL matching ``column`` to any of ``names``; ``NO_SUBMITTER`` matches NULL."""
+    values = [n for n in names if n != NO_SUBMITTER]
+    parts = [f"{column} IN ({','.join('?' * len(values))})"] if values else []
+    if NO_SUBMITTER in names:
+        parts.append(f"{column} IS NULL")
+    return "(" + " OR ".join(parts) + ")", values
 
 
 def parse_time(value: str) -> float:
@@ -95,6 +116,7 @@ def parse_filters(
         since=since,
         until=until,
         stage_agent=params.get("stage_agent") if stage_agent else None,
+        submitted_by=parse_submitters(params.get("submitted_by")),
     )
 
 
@@ -160,6 +182,10 @@ def where(filters: Filters, *, time_column: str | None) -> tuple[str, list[Any]]
         if value is not None:
             clauses.append(f"{column} = ?")
             params.append(value)
+    if filters.submitted_by is not None:
+        clause, values = submitter_clause("t.submitted_by", filters.submitted_by)
+        clauses.append(clause)
+        params += values
     if time_column is not None:
         if filters.since is not None:
             clauses.append(f"{time_column} >= ?")

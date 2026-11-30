@@ -4,6 +4,25 @@ All notable changes to code-dioxide. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (0.x: a minor release may break).
 
+## Unreleased
+
+### Added
+
+- Who asked and titles: MCP `delegate_task` and `prompt_agent` take optional `submitted_by` and
+  `title`. Without a valid `submitted_by` the MCP client's `clientInfo.name` is recorded, else
+  `unknown`. Schema v12 (`tasks.submitted_by`, `title`, `progress_note`, `progress_at`).
+- Reporting API: `/tasks` rows and `/tasks/{id}` add `submitted_by`, `title`, `progress_note`,
+  `progress_at` and `error_summary`; `/activity` rows add the first four; `/tasks/{id}/attempts`
+  rows add `detail_summary`; the `submitted` event carries `submitted_by`; `/tasks` and
+  `/activity` take a `submitted_by` filter (comma list, `none` for unrecorded).
+
+### Changed
+
+- Reports token: it now sees four one-line text fields (`title`, `progress_note`,
+  `error_summary`, `detail_summary`), each redacted and capped; before, it saw no free text. A task's
+  title defaults to the first line of its description, so that line is visible to holders of
+  `DIOXIDE_REPORTS_TOKEN`.
+
 ## 0.2.1 - 2026-11-29
 
 ### Changed

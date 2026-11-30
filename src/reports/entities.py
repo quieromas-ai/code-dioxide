@@ -8,9 +8,11 @@ from typing import Any
 import aiosqlite
 
 from src import usage
+from src.classify import Outcome
 from src.engine import TaskEngine
 from src.engine_read import iso_or_none
 from src.mcp_server import roles_by_agent
+from src.redact import Redactor
 from src.reports.query import (
     Filters,
     QueryError,
@@ -20,6 +22,7 @@ from src.reports.query import (
     where,
 )
 from src.reports.stage_costs import task_costs
+from src.reports.textfields import detail_summary
 
 
 class NotFound(LookupError):
@@ -53,12 +56,14 @@ async def attempts(
     task_id: str,
     params: Mapping[str, str],
     cost_ratios: Mapping[str, Mapping[str, float]],
+    redactor: Redactor,
 ) -> dict[str, Any]:
     async with db.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)) as cur:
         if await cur.fetchone() is None:
             raise NotFound(f"task {task_id} not found")
     async with db.execute(
-        "SELECT a.n, a.session_id, a.started_at, a.ended_at, a.outcome, a.reason, a.cost_usd, "
+        "SELECT a.n, a.session_id, a.started_at, a.ended_at, a.outcome, a.reason, a.detail, "
+        "a.cost_usd, "
         "a.tokens, a.running_s, (SELECT json_extract(e.data_json, '$.mode') FROM events e "
         "WHERE e.task_id = a.task_id AND e.type = 'attempt_started' "
         "AND json_extract(e.data_json, '$.n') = a.n ORDER BY e.id DESC LIMIT 1) AS mode, "
@@ -84,10 +89,18 @@ async def attempts(
             "uncounted": (task_id, r["n"]) in uncounted,
             "parent_overhead_tokens": costs.overhead_tokens.get((task_id, r["n"])),
             "parent_overhead_estimated_cost_usd": costs.overhead_cost_usd.get((task_id, r["n"])),
+            "detail_summary": _detail_summary(r["outcome"], r["detail"], redactor),
         }
         for r in found
     ]  # fmt: skip
     return page(rows, "n", int, params)
+
+
+def _detail_summary(outcome: str | None, detail: str | None, redactor: Redactor) -> str | None:
+    """The attempt's error line; None for a successful (or still open) attempt."""
+    if outcome is None or outcome == Outcome.success:
+        return None
+    return detail_summary(detail, redactor)
 
 
 async def _task_counts(

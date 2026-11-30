@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from src import stream
+
 _SLUG_MAX = 200
 _NON_ALNUM = re.compile(r"[^a-zA-Z0-9]")
 _BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -26,6 +28,9 @@ _RUN_PREFIX = "wf_"
 _JOURNAL = "journal.jsonl"
 _MISSING = object()
 _TAIL_CHUNK = 65536
+# How far back ``last_assistant_text`` looks: a stage's latest words are near the tail, and a
+# bounded read keeps the per-mirror cost flat however long the transcript grows.
+_TEXT_SCAN = 4 * _TAIL_CHUNK
 
 
 @dataclass(frozen=True)
@@ -384,6 +389,32 @@ def _last_line(handle: BinaryIO) -> bytes:
         if b"\n" in body or end == 0:
             return body.rsplit(b"\n", 1)[-1]
     return b""
+
+
+def last_assistant_text(transcript: Path) -> tuple[float | None, str] | None:
+    """The newest assistant text in the last ``_TEXT_SCAN`` bytes of a stage ``transcript``:
+    ``(its record time, the text)``; None when there is none there or the file is unreadable."""
+    try:
+        with transcript.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - _TEXT_SCAN)
+            handle.seek(start)
+            lines = handle.read(size - start).split(b"\n")
+    except OSError:
+        return None
+    if start > 0:
+        lines = lines[1:]  # the first line may begin before the window
+    for raw in reversed(lines):
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue  # a half-written tail line
+        text = stream.assistant_text(record) if isinstance(record, dict) else None
+        if text is not None and text.strip():
+            return _record_time(raw), text
+    return None
 
 
 def step_times(transcript: Path) -> tuple[float | None, float | None]:

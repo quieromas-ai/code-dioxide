@@ -5,11 +5,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from src import __version__, bundle, debug, runlocator
 from src.engine import TaskEngine
+from src.engine_submit import Attribution
 from src.reports.query import Filters, QueryError, parse_filters
+from src.reports.textfields import submitter_of
 from src.roles import Roles
 from src.tasks import KIND_SINGLE, WAIT_ENDS
 
@@ -19,6 +21,11 @@ PROMPT_POLL_S = 0.25
 PROMPT_PRIORITY = 4
 _ENGINE_NOT_STARTED = {"error": "engine not started", "status": "unavailable"}
 _AGENT_KEYS = ("agents.id", "agents.name", "agents.description", "agents.role", "agents.status")
+# Optional parameters dioxide adds to kept orcai tools (parity-tested: orcai's own stay exact).
+EXTRA_PARAMS: dict[str, frozenset[str]] = {
+    "delegate_task": frozenset({"submitted_by", "title"}),
+    "prompt_agent": frozenset({"submitted_by", "title"}),
+}
 
 # Return keys per kept orcai tool (dotted names for nested keys): orcai's keys plus
 # dioxide's additions. Parity-tested as a superset of the orcai snapshot.
@@ -61,6 +68,11 @@ RETURN_KEYS: dict[str, frozenset[str]] = {
             "attempts_by_mode.first",
             "attempts_by_mode.resume",
             "attempts_by_mode.fresh",
+            "submitted_by",
+            "title",
+            "progress_note",
+            "progress_at",
+            "error_summary",
         }
     ),
     "prompt_agent": frozenset(
@@ -73,6 +85,22 @@ RETURN_KEYS: dict[str, frozenset[str]] = {
 
 def engine_unavailable() -> dict[str, Any]:
     return dict(_ENGINE_NOT_STARTED)
+
+
+def client_name(ctx: Context | None) -> str | None:
+    """The MCP session's ``initialize`` ``clientInfo.name`` (kept by the SDK per session); None
+    when the client sent none, or outside a request (a direct call has no session)."""
+    if ctx is None:
+        return None
+    try:
+        params = ctx.session.client_params
+    except ValueError:  # Context.request_context outside a request
+        return None
+    return None if params is None else params.client_info.name
+
+
+def attribution_of(ctx: Context | None, submitted_by: str | None, title: str | None) -> Attribution:
+    return Attribution(submitter_of(submitted_by, client_name(ctx)), title)
 
 
 def roles_by_agent(roles: Roles | None) -> dict[str, list[str]]:
@@ -140,10 +168,13 @@ class ToolProvider:
         input_context: dict[str, Any] | None,
         priority: int,
         max_retries: int,
+        attribution: Attribution | None = None,
     ) -> dict[str, Any]:
         if (engine := self.engine) is None:
             return engine_unavailable()
-        result = await engine.submit(agent, description, input_context, priority, max_retries)
+        result = await engine.submit(
+            agent, description, input_context, priority, max_retries, attribution=attribution
+        )
         return self._out(engine, result)
 
     async def check_task_status(self, task_id: str) -> dict[str, Any]:
@@ -152,13 +183,19 @@ class ToolProvider:
         return self._out(engine, await engine.status(task_id))
 
     async def prompt_agent(
-        self, agent: str, message: str, context: dict[str, Any] | None, wait: bool
+        self,
+        agent: str,
+        message: str,
+        context: dict[str, Any] | None,
+        wait: bool,
+        attribution: Attribution | None = None,
     ) -> dict[str, Any]:
         if (engine := self.engine) is None:
             return engine_unavailable()
         submitted = await engine.submit(
-            agent, message, context, PROMPT_PRIORITY, 0, kind_override=KIND_SINGLE, dedupe=False
-        )
+            agent, message, context, PROMPT_PRIORITY, 0,
+            kind_override=KIND_SINGLE, dedupe=False, attribution=attribution,
+        )  # fmt: skip
         if "task_id" not in submitted:
             return self._out(engine, {"agent_id": agent, **submitted})
         task_id = submitted["task_id"]
@@ -227,6 +264,7 @@ class ToolProvider:
         listed = await engine.list(
             status, agent, limit, cursor,
             project=f.project, kind=f.kind, since=f.since, until=f.until, task=f.task,
+            submitted_by=f.submitted_by,
         )  # fmt: skip
         return self._out(engine, listed)
 
@@ -275,14 +313,20 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         input_context: dict[str, Any] | None = None,
         priority: int = 3,
         max_retries: int = 0,
+        submitted_by: str | None = None,
+        title: str | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Queue a task for an agent (or a role alias) and return immediately.
 
         Poll with check_task_status. priority: 1 (lowest) to 5 (highest).
+        submitted_by: who asked ([a-z0-9._-], at most 32; default: the MCP client's name).
+        title: a one-line title for dashboards (default: the description's first line).
         """
         return await provider.delegate_task(
-            agent, description, input_context, priority, max_retries
-        )
+            agent, description, input_context, priority, max_retries,
+            attribution_of(ctx, submitted_by, title),
+        )  # fmt: skip
 
     async def check_task_status(task_id: str) -> dict[str, Any]:
         """Status, output, stage and steps of a delegated task."""
@@ -293,9 +337,17 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         message: str,
         context: dict[str, Any] | None = None,
         wait: bool = True,
+        submitted_by: str | None = None,
+        title: str | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Send an ad-hoc prompt to an agent; wait=True blocks until it finishes (up to 300 s)."""
-        return await provider.prompt_agent(agent, message, context, wait)
+        """Send an ad-hoc prompt to an agent; wait=True blocks until it finishes (up to 300 s).
+
+        submitted_by / title: as on delegate_task.
+        """
+        return await provider.prompt_agent(
+            agent, message, context, wait, attribution_of(ctx, submitted_by, title)
+        )
 
     async def get_agents(role: str | None = None, status: str | None = None) -> dict[str, Any]:
         """List the configured agents, optionally filtered by role or status (idle|busy)."""

@@ -27,6 +27,7 @@ from src.database import get_db, write_tx
 from src.launcher import SCRIPT_NAME
 from src.lifecycle_args import build_lifecycle_args
 from src.logpager import iso
+from src.progress import STAGE_TEXT
 from src.serverlog import LOGGER_NAME
 from src.stages import WORKFLOW_SUBAGENT, stage_numbers
 from src.stream import WorkflowAck
@@ -324,6 +325,8 @@ async def _mirror(
     newly_done = [s for s in done if (rows.get(s.label) or {}).get("status") != "completed"]
     git = await asyncio.to_thread(_git, task.worktree) if newly_done else (None, None)
     where = _RunPlace(cwd, session, run_id, home, tdir)
+    if (stage_text := await asyncio.to_thread(_running_stage_text, steps, where)) is not None:
+        state[STAGE_TEXT] = stage_text
     measured = await asyncio.to_thread(
         _measured, engine.runstore, task.id, steps, rows, where, final
     )
@@ -352,6 +355,25 @@ async def _mirror(
             engine.runstore.copy_transcripts, task.id, cwd, session, run_id, home, tdir, final
         )
     await _phase_changed(engine, task.id, steps, state)
+
+
+def _running_stage_text(steps: list[journal.JournalStep], where: "_RunPlace") -> str | None:
+    """The newest assistant text over the running stages' live transcripts (parallel stages:
+    the most recent record wins); None when no running stage has said anything yet."""
+    newest: tuple[float, str] | None = None
+    for step in steps:
+        if step.status != "running" or step.agent_id is None:
+            continue
+        path = journal.step_transcript_path(
+            where.cwd, where.session, where.run_id, where.home, step.agent_id, where.tdir
+        )
+        found = journal.last_assistant_text(path)
+        if found is None:
+            continue
+        at, text = found[0] or 0.0, found[1]
+        if newest is None or at >= newest[0]:
+            newest = (at, text)
+    return None if newest is None else newest[1]
 
 
 @dataclasses.dataclass(frozen=True)

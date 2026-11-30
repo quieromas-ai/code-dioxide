@@ -151,8 +151,12 @@ def build_reports_router(
         return redacted(
             engine,
             await entities.attempts(
-                get_read_db(), task_id, _params(request), engine.settings.cost_ratios
-            ),
+                get_read_db(),
+                task_id,
+                _params(request),
+                engine.settings.cost_ratios,
+                engine.redactor,
+            ),  # fmt: skip
         )
 
     @router.get("/api/v1/tasks/{task_id}/stages", tags=["entities"], summary="a task's stages")
@@ -288,7 +292,7 @@ def build_reports_router(
 
     @router.get("/api/v1/activity", tags=["activity"], summary="running and waiting tasks now")
     async def activity_now(request: Request) -> Response:
-        check_params(request.query_params, FILTER_PARAMS)
+        check_params(request.query_params, FILTER_PARAMS | {"submitted_by"})
         if (engine := provider.engine) is None:
             return unavailable()
         now = time.time()

@@ -9,6 +9,7 @@ import subprocess
 import time
 import unicodedata
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,7 @@ import aiosqlite
 from src import engine_sweep, engine_watch
 from src.database import write_tx
 from src.dedupe import find_duplicate, fingerprint
+from src.reports.textfields import normalize_submitter
 from src.runstore import render_brief
 from src.tasks import KIND_LIFECYCLE, KIND_SINGLE, TERMINAL, Task
 
@@ -29,6 +31,28 @@ MAX_RETRIES_LIMIT = 10
 
 class Rejected(Exception):
     """A submit that is refused with a clean message."""
+
+
+@dataclass(frozen=True)
+class Attribution:
+    """Who asked and what to call the task, as declared by the submitting client (not
+    authenticated: every client shares the admin token). ``submitted_by`` is already resolved
+    (``textfields.submitter_of``); ``title`` is stored raw and shaped only on read."""
+
+    submitted_by: str | None = None
+    title: str | None = None
+
+
+def _attribution_columns(attribution: Attribution | None) -> dict[str, str | None]:
+    found = attribution or Attribution()
+    if found.title is not None and not isinstance(found.title, str):
+        raise Rejected("title must be a string")
+    # Lifecycle stages run inside this one task row (no child task is created), so every stage
+    # is attributed to the task's submitter: cost-by-submitter rollups stay whole.
+    return {
+        "submitted_by": normalize_submitter(found.submitted_by),
+        "title": found.title if found.title and found.title.strip() else None,
+    }
 
 
 def _kebab(text: str, limit: int = 40) -> str:
@@ -86,12 +110,14 @@ async def submit(
     *,
     kind_override: str | None = None,
     dedupe: bool = True,
+    attribution: Attribution | None = None,
 ) -> dict[str, Any]:
     try:
         _check_numbers(priority, max_retries)
         row, context = await new_row(
             engine, agent, description, input_context, kind_override, dedupe
         )
+        row.update(_attribution_columns(attribution))
     except Rejected as exc:
         return {"error": str(exc), "status": "rejected"}
     row.update(priority=priority, max_retries=max_retries)
@@ -142,7 +168,10 @@ async def _insert(engine: "TaskEngine", row: dict[str, Any], dedupe: bool) -> di
         cols = ", ".join(row)
         marks = ", ".join("?" * len(row))
         await db.execute(f"INSERT INTO tasks ({cols}) VALUES ({marks})", list(row.values()))
-        await engine._event(db, row["id"], "submitted", {"agent": row["agent"]})
+        submitted = {"agent": row["agent"]}
+        if row.get("submitted_by") is not None:  # every MCP submit has one (else "unknown")
+            submitted["submitted_by"] = row["submitted_by"]
+        await engine._event(db, row["id"], "submitted", submitted)
         if row["fingerprint"]:
             similar = await engine._similar(db, row["fingerprint"], row["id"])
             if similar is not None:

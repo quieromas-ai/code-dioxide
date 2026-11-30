@@ -37,3 +37,7 @@ upgrade keeps running the workflow copied at its first launch.
   it. Role file edits apply to the next attempt.
 - MCP `list_tasks` now returns `{"error": ...}` for an unknown `status`, `kind` or time instead of
   an empty list.
+
+0.2.1 to the next release (schema 12): the migration adds `tasks.submitted_by`, `title`,
+`progress_note` and `progress_at`; existing tasks keep null in all four (reports derive their
+title from the description).

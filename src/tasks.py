@@ -100,6 +100,10 @@ class Task:
     updated_at: float
     model_fallback_applied: int = 0  # 1: the task's agents files carry settings.model_fallback
     resume_cause: str | None = None  # why the next launch resumes or restarts (RESUME_CAUSES)
+    submitted_by: str | None = None  # who asked (normalised at submit); None: not recorded
+    title: str | None = None  # explicit title given at submit (raw); None: derive from description
+    progress_note: str | None = None  # the latest assistant line, capped and redacted
+    progress_at: str | None = None  # when progress_note was seen (ISO 8601)
 
     @classmethod
     def from_row(cls, row: sqlite3.Row | Mapping[str, Any]) -> Self:

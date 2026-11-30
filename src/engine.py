@@ -249,11 +249,12 @@ class TaskEngine:
         *,
         kind_override: str | None = None,
         dedupe: bool = True,
+        attribution: engine_submit.Attribution | None = None,
     ) -> dict[str, Any]:
         await self.refresh_agents()
         return await engine_submit.submit(
             self, agent, description, input_context, priority, max_retries,
-            kind_override=kind_override, dedupe=dedupe,
+            kind_override=kind_override, dedupe=dedupe, attribution=attribution,
         )  # fmt: skip
 
     async def _new_row(
@@ -638,7 +639,7 @@ class TaskEngine:
         cursor: str | None,
         **filters: Any,
     ) -> dict[str, Any]:
-        """``filters``: ``project``, ``kind``, ``since``, ``until``, ``task``
+        """``filters``: ``project``, ``kind``, ``since``, ``until``, ``task``, ``submitted_by``
         (``engine_read.list_tasks``)."""
         await self.refresh_agents()
         return await engine_read.list_tasks(self, status, agent, limit, cursor, **filters)

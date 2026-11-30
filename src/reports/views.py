@@ -1,9 +1,11 @@
 """The reports-scope view of the existing task routes: an allowlist of fields per payload.
 
 Keys not listed are dropped, so a field added to a payload later stays out of this scope until
-someone lists it. What is listed carries ids, names, enum values, numbers and timestamps only:
-descriptions, errors, output text, return values, questions, answers and branch names (slugs of
-the description) never reach a reports caller.
+someone lists it. What is listed carries ids, names, enum values, numbers and timestamps, plus four
+one-line text fields derived under ``src.reports.textfields`` (``title``, ``progress_note``,
+``error_summary``, and an attempt's ``detail_summary``): first line only, redacted, capped.
+Full descriptions, errors, output text, return values, questions, answers and branch names
+(slugs of the description) never reach a reports caller.
 """
 
 from typing import Any
@@ -12,12 +14,13 @@ LIST_KEYS = ("tasks", "count", "next_cursor", "error", "status")
 LIST_ROW_KEYS = (
     "task_id", "agent", "kind", "status", "priority", "created_at", "started_at",
     "completed_at", "stage", "cost_usd", "uncounted_attempts", "cost_complete",
+    "submitted_by", "title", "progress_note", "progress_at", "error_summary",
 )  # fmt: skip
 STATUS_KEYS = (
     "task_id", "status", "started_at", "completed_at", "stage", "steps", "running_steps",
     "resumes", "session_id", "run_id", "cost_usd", "cost_partial", "tokens_used", "waiting",
     "kill_reason", "recovery", "attempts_by_mode", "uncounted_attempts", "cost_complete",
-    "output",
+    "output", "submitted_by", "title", "progress_note", "progress_at", "error_summary",
 )  # fmt: skip
 OUTPUT_KEYS = ("tokens_used", "cost_usd")
 STEP_KEYS = (

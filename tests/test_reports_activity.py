@@ -15,7 +15,7 @@ NOW = time.time()
 
 
 async def plant(env: Env) -> None:
-    await insert_task("single", status="running", session_id="s1", description="SECRET-D")
+    await insert_task("single", status="running", session_id="s1", description="Headline\nSECRET-D")
     await insert_attempt("single", 1, started_at=NOW - 60, ended_at=NOW - 50, cost_usd=1.0)
     await insert_attempt("single", 2, started_at=NOW - 30)
     env.engine.activity.update("single", 2, [result(0.25, 7)], NOW - 5)
@@ -42,7 +42,7 @@ async def test_activity_rows(reports: Env) -> None:
     async with client_as(reports, Access.reports) as client:
         response = await client.get("/api/v1/activity")
         single = (await client.get("/api/v1/tasks/single")).json()
-    assert "SECRET-D" not in response.text
+    assert "SECRET-D" not in response.text  # only the description's first line: the title
     rows = {r["task"]: r for r in response.json()["rows"]}
     assert set(rows) == {"single", "life", "human", "later"}
     assert rows["single"]["cost_usd"] == pytest.approx(1.25) == single["cost_usd"]
@@ -63,7 +63,9 @@ async def test_activity_rows(reports: Env) -> None:
     assert set(life) == {
         "task", "agent", "project", "kind", "status", "stage", "stage_agent", "stage_model",
         "last_tool", "last_activity_at", "cost_usd", "tokens", "waiting_on", "since",
+        "submitted_by", "title", "progress_note", "progress_at",
     }  # fmt: skip
+    assert rows["single"]["title"] == "Headline"
 
 
 async def test_activity_filters(reports: Env) -> None:

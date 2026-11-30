@@ -56,15 +56,34 @@ completed stage is unknown), `tasks` (see **Stages** and **Stage cost** in
 
 **`/tasks` rows**: `task_id`, `agent`, `kind`, `status`, `priority`, `created_at`,
 `started_at`, `completed_at`, `stage` (lifecycle: the current stage), `cost_usd`,
-`uncounted_attempts`, `cost_complete`; admin and content also `description` (first 200
-characters), `error`, `branch`, `worktree`. **`/tasks/{id}`** for the reports token: `task_id`,
+`uncounted_attempts`, `cost_complete`, `submitted_by`, `title`, `progress_note`, `progress_at`,
+`error_summary` (see **One-line text fields** below); admin and content also `description`
+(first 200 characters), `error`, `branch`, `worktree`. **`/tasks/{id}`** for the reports token: `task_id`,
 `status`, `started_at`, `completed_at`, `stage`, `steps` (`label`, `phase`, `status`,
 `started_count`, `cached`, `agent_id`, `started_at`, `finished_at`, `timing`), `running_steps`,
 `resumes`, `session_id`, `run_id`, `cost_usd`, `cost_partial`, `tokens_used`, `waiting`,
 `kill_reason`, `recovery` (`recovery.resumes` is the recovery budget used: transient resumes
 and fresh restarts, never answers), `attempts_by_mode` (`first`, `resume`, `fresh`: claimed
 attempts, answer resumes included), `uncounted_attempts`, `cost_complete`, `output`
-(`tokens_used`, `cost_usd`).
+(`tokens_used`, `cost_usd`), `submitted_by`, `title`, `progress_note`, `progress_at`,
+`error_summary`.
+
+**One-line text fields.** The only text the reports token sees. Each is one line (the first
+line with content, leading markdown markers `#`, `-`, `*`, `>` and backticks stripped,
+whitespace collapsed), redacted before it is cut, with the server user's home directory shown
+as `~`, and capped with a closing `…`:
+
+| Field | Source | Cap |
+|---|---|---|
+| `title` | the `title` given at submit, else the first line of the description; null when both are empty | 80 |
+| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 160 |
+| `error_summary` | the task's error, only while `status` is `failed` or `cancelled`, else null. An error holding a Python traceback gives its last line (the exception) | 200 |
+| `detail_summary` (attempt rows) | the attempt's detail, only when `outcome` is set and not `success`, else null; null too when the detail is JSON | 160 |
+
+`submitted_by` is who asked, as declared by the submitting client (not authenticated): the
+`submitted_by` argument of `delegate_task` / `prompt_agent`, else the MCP client's `clientInfo.name`,
+else `unknown`; lowercase, `[a-z0-9._-]`, at most 32 characters. Null on tasks created before
+schema v12.
 
 **`/tasks/{id}/attempts` rows**: `n`, `session_id`, `mode` (`first`, `resume`, `fresh`),
 `started_at`, `ended_at`, `outcome` (`success`, `needs_human`, `cancelled_by_workflow`,
@@ -73,7 +92,7 @@ attempts, answer resumes included), `uncounted_attempts`, `cost_complete`, `outp
 `cost_usd`, `tokens`, the four token columns, `running_s`, `uncounted`,
 `parent_overhead_tokens` (the attempt's tokens minus its stages', per model; null without a
 per-model breakdown), `parent_overhead_estimated_cost_usd` (the attempt's cost minus its stages'
-estimates).
+estimates), `detail_summary` (see **One-line text fields** above).
 
 **`/tasks/{id}/stages` rows**: `label`, `stage`, `phase`, `status` (as the workflow reports it;
 `interrupted` when still marked running while the task is not), `stage_agent`, `model`,
@@ -95,7 +114,8 @@ no agent. MCP `get_agents` / `get_active_agents` count only submitted tasks as b
 **`/activity` rows** (also the `progress` events of the stream): `task`, `agent`, `project`,
 `kind`, `status`, `stage`, `stage_agent`, `stage_model`, `last_tool`, `last_activity_at`,
 `cost_usd`, `tokens`, `waiting_on` (null while running; `human`, `rate_limit`, `backoff`,
-`sweep`, `sweep_unconfirmed`), `since` (when the attempt started or the wait began).
+`sweep`, `sweep_unconfirmed`), `since` (when the attempt started or the wait began),
+`submitted_by`, `title`, `progress_note`, `progress_at` (as on `/tasks`).
 
 **`/events` rows** (also the `event` events of the stream): `id`, `at`, `task` (null for engine
 events), `type`, `data`. The stream's `ready` event has data `{"after": <event id>}`. Types and
@@ -103,7 +123,8 @@ the `data` fields kept outside admin scope:
 
 | Type | `data` outside admin |
 |---|---|
-| `submitted`, `deduplicated` | `agent` |
+| `submitted` | `agent`, `submitted_by` |
+| `deduplicated` | `agent` |
 | `attempt_started` | `n`, `mode`, `corrective`, `cause` (`answer`, `transient`, `corrective`, `stage_failed`, `rate_limited`, `rate_limited_fallback`, `fresh`; null on a first launch) |
 | `spawned`, `auth_failed` | `n` |
 | `attempt_finished` | `n`, `outcome`, `status`, `cost_usd`, `tokens` (the attempt's share) |

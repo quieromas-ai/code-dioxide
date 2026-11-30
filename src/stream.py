@@ -49,6 +49,14 @@ class WorkflowDone:
 
 
 @dataclass(frozen=True)
+class AssistantText:
+    """The text of one parent assistant message (its ``text`` blocks joined): what the parent
+    last said, a single task's progress note source (lifecycle tasks use the stage's text)."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class RateLimit:
     status: str | None
     resets_at: float | None
@@ -113,6 +121,7 @@ Ev = (
     Init
     | WorkflowCall
     | ParentToolUse
+    | AssistantText
     | WorkflowAck
     | WorkflowDone
     | RateLimit
@@ -160,6 +169,11 @@ def _content_items(obj: dict[str, Any]) -> list[dict[str, Any]]:
 def _texts(items: list[dict[str, Any]]) -> str | None:
     texts = [t for i in items if i.get("type") == "text" and isinstance(t := i.get("text"), str)]
     return "\n".join(texts) if texts else None
+
+
+def assistant_text(obj: dict[str, Any]) -> str | None:
+    """The joined ``text`` blocks of an ``assistant`` record (stream or transcript line)."""
+    return _texts(_content_items(obj)) if obj.get("type") == "assistant" else None
 
 
 def _tool_result_text(content: Any) -> str | None:
@@ -363,6 +377,8 @@ class StreamWatcher:
         events: list[Ev] = []
         if obj.get("error") == AUTH_ERROR:
             events.append(AuthFailed(_texts(_content_items(obj))))
+        elif (text := assistant_text(obj)) is not None and text.strip():
+            events.append(AssistantText(text))
         for item in _content_items(obj):
             if item.get("type") != "tool_use":
                 continue

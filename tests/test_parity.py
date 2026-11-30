@@ -10,7 +10,7 @@ from cli.snapshot_orcai_tools import scrub_schema
 from src.config import Settings
 from src.database import close_db, init_db
 from src.engine import TaskEngine
-from src.mcp_server import RETURN_KEYS, ToolProvider, build_mcp
+from src.mcp_server import EXTRA_PARAMS, RETURN_KEYS, ToolProvider, build_mcp
 from src.redact import Redactor
 from src.registry import load_agents
 from src.roles import load_roles
@@ -65,7 +65,11 @@ async def test_exact_tool_set() -> None:
 async def test_kept_tools_params_match_orcai(tool: str) -> None:
     orcai = {t["name"]: t["inputSchema"] for t in load_fixture()["tools"]}[tool]
     ours = scrub_schema((await dioxide_schemas())[tool])
-    assert ours.get("properties", {}) == orcai.get("properties", {})
+    extra = EXTRA_PARAMS.get(tool, frozenset())
+    properties = ours.get("properties", {})
+    # orcai's parameters unchanged; dioxide's additions are listed and optional
+    assert {k: v for k, v in properties.items() if k not in extra} == orcai.get("properties", {})
+    assert extra <= set(properties) and not extra & set(orcai.get("properties", {}))
     assert sorted(ours.get("required", [])) == sorted(orcai.get("required", []))
     assert ours.get("type") == orcai.get("type")
 

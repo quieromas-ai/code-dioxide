@@ -15,7 +15,7 @@ lists them by family; `GET /api/v1/openapi.json` is the OpenAPI document (no int
 | Token | Reaches |
 |---|---|
 | `DIOXIDE_AUTH_TOKEN` (admin) | everything |
-| `DIOXIDE_REPORTS_TOKEN` | the routes above and `/health`; numbers, ids, names and timestamps only: on the task routes descriptions, errors, output text, return values, questions and branch names are removed |
+| `DIOXIDE_REPORTS_TOKEN` | the routes above and `/health`; numbers, ids, names and timestamps, plus four one-line text fields (`title`, `progress_note`, `error_summary`, an attempt's `detail_summary`: one line each, redacted, capped, see [reference](reporting-api-reference.md)); on the task routes full descriptions, errors, output text, return values, questions and branch names are removed |
 | `DIOXIDE_CONTENT_TOKEN` | the reports routes with text kept (always redacted) and the Content family |
 
 **Tokens.** Set `DIOXIDE_REPORTS_TOKEN` and/or `DIOXIDE_CONTENT_TOKEN` in `<home>/.env` (or
@@ -29,11 +29,13 @@ Base URL: `http://<DIOXIDE_HOST>:<DIOXIDE_PORT>`, default `http://127.0.0.1:8500
 **Filters.** `agent` (slug or alias), `task`, `project` (the task's working directory),
 `status` (`queued`, `running`, `needs_human`, `completed`, `failed`, `cancelled`: the task's
 current status), `kind` (`single`/`lifecycle`), `since`, `until`, and `stage_agent` (the
-stage's agent type) only where there are stages. Each route takes:
+stage's agent type) only where there are stages. `/tasks` and `/activity` also take
+`submitted_by`: a comma list of submitter names, where `none` matches tasks with no submitter
+recorded. Each route takes:
 
 | Route | Parameters |
 |---|---|
-| `/tasks` | `status`, `agent`, `task` (one task id), `project`, `kind`, `since`, `until` (bound `created_at`; no default window), `limit` (default 20), `cursor` |
+| `/tasks` | `status`, `agent`, `task` (one task id), `project`, `kind`, `submitted_by`, `since`, `until` (bound `created_at`; no default window), `limit` (default 20), `cursor` |
 | `/tasks/{id}`, `/tasks/{id}/graph` | none |
 | `/tasks/{id}/attempts`, `/tasks/{id}/stages` | `limit`, `cursor` |
 | `/agents`, `/projects` | filters except `stage_agent`, `limit`, `cursor` |
@@ -42,7 +44,7 @@ stage's agent type) only where there are stages. Each route takes:
 | `/metrics/time` | the same plus `stat=sum\|p50\|p90\|max` |
 | `/metrics/stages`, `/metrics/savings` | filters, `group_by`, `bucket` |
 | `/metrics/overhead` | `task`, `since`, `until`, `bucket` (`group_by` takes no key) |
-| `/activity` | filters (no window: `since`/`until` have no effect) |
+| `/activity` | filters, `submitted_by` (no window: `since`/`until` have no effect) |
 | `/activity/stream` | filters, `last_event_id` |
 | `/events` | filters except `stage_agent`, `type` (comma list), `limit`, `cursor` |
 | `/tasks/{id}/events` | `type`, `limit`, `cursor` |
@@ -161,8 +163,9 @@ either replaces a `next` edge between the same pair, so edge ids stay unique.
 (`waiting_on: human`) and per task queued for a later relaunch (`rate_limit`, `backoff`,
 `sweep`, `sweep_unconfirmed`), with the current stage and its agent, the last tool, the cost so
 far and `since`. It has no window. `/events` is the event log (`type` takes a comma list), paged
-by id. Outside admin scope an event's `data` keeps only ids, numbers, enums and tool names
-(never messages, errors, paths or environment). `/activity/stream` is server-sent events:
+by id. Outside admin scope an event's `data` keeps only ids, numbers, enums and names (agent,
+model, stage label, submitter, tool; never messages, errors, paths or environment).
+`/activity/stream` is server-sent events:
 first `event: ready` (its `id:` is the start position), one `progress` event per activity
 row, then each new event as `event: event` with
 `id: <event id>`, a `progress` for each changed row and `{"task": ..., "removed": true}` for a

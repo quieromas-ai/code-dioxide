@@ -6,7 +6,13 @@ from typing import Any
 import aiosqlite
 
 from src.engine import TaskEngine
-from src.engine_read import iso_or_none, open_attempt_share, scheduling_event, task_usage
+from src.engine_read import (
+    iso_or_none,
+    observed_fields,
+    open_attempt_share,
+    scheduling_event,
+    task_usage,
+)
 from src.reports.query import Filters, where
 from src.stages import normalize_stage
 from src.tasks import Task
@@ -14,7 +20,9 @@ from src.tasks import Task
 COLUMNS = (
     "task", "agent", "project", "kind", "status", "stage", "stage_agent", "stage_model",
     "last_tool", "last_activity_at", "cost_usd", "tokens", "waiting_on", "since",
+    "submitted_by", "title", "progress_note", "progress_at",
 )  # fmt: skip
+OBSERVED = ("submitted_by", "title", "progress_note", "progress_at")
 
 
 async def _running_step(db: aiosqlite.Connection, task_id: str) -> Any:
@@ -45,6 +53,8 @@ async def _open_started(db: aiosqlite.Connection, task_id: str, n: int) -> float
 async def _row(db: aiosqlite.Connection, engine: TaskEngine, task: Task) -> dict[str, Any]:
     row: dict[str, Any] = dict.fromkeys(COLUMNS)
     row.update(task=task.id, agent=task.agent, project=task.cwd, kind=task.kind, status=task.status)
+    observed = observed_fields(task, engine.redactor)
+    row.update({key: observed[key] for key in OBSERVED})
     cost, tokens, _ = await task_usage(engine, task, db)
     row.update(cost_usd=cost, tokens=tokens)
     if task.status == "running":

@@ -1,17 +1,19 @@
 """What each open attempt is doing, as its watcher last read it from the stream: the last
-interim ``result`` record (the running cost) and the last tool the parent called. In memory
-only: a re-attached watcher replays the stream from offset 0 and so rebuilds its entry."""
+interim ``result`` record (the running cost), the last tool the parent called and the parent's
+last text (the progress note's source). In memory only: a re-attached watcher replays the
+stream from offset 0 and so rebuilds its entry."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from src.stream import WORKFLOW_TOOL, Ev, ParentToolUse, Result, WorkflowCall
+from src.stream import WORKFLOW_TOOL, AssistantText, Ev, ParentToolUse, Result, WorkflowCall
 
 
 @dataclass
 class AttemptActivity:
     last_result: Result | None = None
     last_tool: str | None = None
+    last_text: str | None = None
     last_event_at: float | None = None
 
 
@@ -30,6 +32,8 @@ class ActivityBook:
                 entry.last_tool = event.name
             elif isinstance(event, WorkflowCall):
                 entry.last_tool = WORKFLOW_TOOL
+            elif isinstance(event, AssistantText):
+                entry.last_text = event.text
         if events:
             entry.last_event_at = at
 

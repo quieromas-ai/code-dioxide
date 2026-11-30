@@ -14,6 +14,7 @@ from src import (
     engine_sweep,
     model_usage,
     procs,
+    progress,
     recovery,
     usage,
 )
@@ -127,14 +128,17 @@ async def _watch(
             fast = not any(isinstance(e, WorkflowCall) for e in events)
         else:
             fast = not events
+        await progress.record(engine, attempt, state)  # once per poll, only on a change
         ended, exit_code = await engine._wait_exit(attempt, FAST_POLL_S if fast else SLOW_POLL_S)
         if ended:
             break
     new = await asyncio.to_thread(watcher.poll)
+    engine.activity.update(task.id, attempt.n, new, time.time())
     await engine._inspect(attempt, new, state)
     workflow_return = None
     if task.is_lifecycle:
         workflow_return = await engine_lifecycle.finish(engine, attempt, state)
+    await progress.record(engine, attempt, state)  # the last words before the exit
     await engine._finish_attempt(attempt, events + new, exit_code, workflow_return)
 
 

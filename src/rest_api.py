@@ -28,8 +28,9 @@ _UNAVAILABLE = {"error": "engine not started", "status": "unavailable"}
 
 # Every parameter GET /api/v1/tasks accepts: any other one is refused (400), never ignored.
 TASK_LIST_PARAMS = frozenset(
-    {"status", "agent", "limit", "cursor", "project", "kind", "since", "until", "task"}
-)
+    {"status", "agent", "limit", "cursor", "project", "kind", "since", "until", "task",
+     "submitted_by"}
+)  # fmt: skip
 
 
 class AnswerBody(BaseModel):
@@ -93,10 +94,11 @@ def build_router(
         since: str | None = None,
         until: str | None = None,
         task: str | None = None,
+        submitted_by: str | None = None,
     ) -> Response:
         given = {
             "status": status, "task": task, "project": project, "kind": kind,
-            "since": since, "until": until,
+            "since": since, "until": until, "submitted_by": submitted_by,
         }  # fmt: skip
         try:
             check_params(request.query_params, TASK_LIST_PARAMS)
