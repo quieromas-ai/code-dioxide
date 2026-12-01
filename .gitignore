@@ -19,3 +19,6 @@ htmlcov/
 .env
 
 .worktrees/
+
+# uv (project uses pip; no lock file tracked)
+uv.lock
