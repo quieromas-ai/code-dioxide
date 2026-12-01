@@ -124,9 +124,9 @@ def test_detail_summary_keeps_prose(redactor: Redactor) -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("tomasz", "tomasz"),
+        ("alice", "alice"),
         ("Team-Leader", "team-leader"),
-        ("  quebo  ", "quebo"),
+        ("  bob  ", "bob"),
         ("claude-code", "claude-code"),
         ("a.b_c-1", "a.b_c-1"),
         ("x" * 32, "x" * 32),
@@ -150,7 +150,7 @@ def test_home_sibling_is_not_rewritten(redactor: Redactor) -> None:
 @pytest.mark.parametrize(
     ("explicit", "client", "expected"),
     [
-        ("Tomasz", "claude-code", "tomasz"),
+        ("Alice", "claude-code", "alice"),
         (None, "claude-code", "claude-code"),
         ("bad value!", "claude-code", "claude-code"),
         ("bad value!", "also bad!", "unknown"),

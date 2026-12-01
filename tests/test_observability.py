@@ -33,15 +33,15 @@ async def call(env: Env, tool: str, args: dict[str, Any], client_name: str | Non
 
 
 async def test_delegate_task_stores_explicit_submitter_and_title(env: Env) -> None:
-    args = {"agent": "implementer", "description": "Long body", "submitted_by": "Tomasz",
+    args = {"agent": "implementer", "description": "Long body", "submitted_by": "Alice",
             "title": "smoke"}  # fmt: skip
     out = await call(env, "delegate_task", args, "claude-code")
     task = await task_row(out["task_id"])
-    assert (task.submitted_by, task.title) == ("tomasz", "smoke")
+    assert (task.submitted_by, task.title) == ("alice", "smoke")
     (event,) = await rows(
         "SELECT data_json FROM events WHERE task_id = ? AND type = 'submitted'", task.id
     )
-    assert json.loads(event["data_json"]) == {"agent": "implementer", "submitted_by": "tomasz"}
+    assert json.loads(event["data_json"]) == {"agent": "implementer", "submitted_by": "alice"}
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,7 @@ async def plant_reports() -> None:
     home = str(Path.home())
     await insert_task(
         "ok", description=f"# Fix the {home}/proj build\nsecret body", status="completed",
-        submitted_by="quebo", progress_note="Running tests", progress_at="2026-11-30T10:00:00Z",
+        submitted_by="bob", progress_note="Running tests", progress_at="2026-11-30T10:00:00Z",
         error="never shown", created_at=3.0,
     )  # fmt: skip
     await insert_task(
@@ -87,7 +87,7 @@ async def test_reports_list_and_status_fields(reports: Env) -> None:
     ok = listed["ok"]
     assert ok["title"] == "Fix the ~/proj build"
     assert (ok["submitted_by"], ok["progress_note"], ok["progress_at"]) == (
-        "quebo", "Running tests", "2026-11-30T10:00:00Z",
+        "bob", "Running tests", "2026-11-30T10:00:00Z",
     )  # fmt: skip
     assert ok["error_summary"] is None  # completed: the error stays out
     assert listed["bad"]["title"] == bad["title"] == "Nightly sync"  # explicit title wins
@@ -108,32 +108,32 @@ async def test_submitted_by_filter(reports: Env) -> None:
             body = (await client.get(f"/api/v1/tasks?{query}")).json()
             return [r["task_id"] for r in body["tasks"]]
 
-        assert await ids("submitted_by=quebo") == ["ok"]
+        assert await ids("submitted_by=bob") == ["ok"]
         assert await ids("submitted_by=none") == ["bad", "old"]
-        assert await ids("submitted_by=QUEBO,none") == ["ok", "bad", "old"]
+        assert await ids("submitted_by=BOB,none") == ["ok", "bad", "old"]
         assert (await client.get("/api/v1/tasks?submitted_by=,")).status_code == 400
 
 
 async def test_activity_submitted_by_filter(reports: Env) -> None:
-    await insert_task("h1", status="needs_human", submitted_by="tomasz", title="Ask")
+    await insert_task("h1", status="needs_human", submitted_by="alice", title="Ask")
     await insert_task("h2", status="needs_human")
     async with client_as(reports, Access.reports) as client:
-        mine = (await client.get("/api/v1/activity?submitted_by=tomasz")).json()["rows"]
+        mine = (await client.get("/api/v1/activity?submitted_by=alice")).json()["rows"]
         none = (await client.get("/api/v1/activity?submitted_by=none")).json()["rows"]
-        refused = await client.get("/api/v1/metrics/usage?submitted_by=tomasz")
-    assert [(r["task"], r["submitted_by"], r["title"]) for r in mine] == [("h1", "tomasz", "Ask")]
+        refused = await client.get("/api/v1/metrics/usage?submitted_by=alice")
+    assert [(r["task"], r["submitted_by"], r["title"]) for r in mine] == [("h1", "alice", "Ask")]
     assert [r["task"] for r in none] == ["h2"]
     assert refused.status_code == 400  # only /tasks and /activity filter by submitter
 
 
 async def test_submitted_event_public_field(reports: Env) -> None:
     await insert_task("t1")
-    await insert_event("t1", "submitted", {"agent": "implementer", "submitted_by": "quebo"}, 1.0)
+    await insert_event("t1", "submitted", {"agent": "implementer", "submitted_by": "bob"}, 1.0)
     await insert_event("t1", "spawned", {"n": 1, "submitted_by": "leak"}, 2.0)
     async with client_as(reports, Access.reports) as client:
         body = (await client.get("/api/v1/events?since=0")).json()
     data = {r["type"]: r["data"] for r in body["rows"]}
-    assert data["submitted"] == {"agent": "implementer", "submitted_by": "quebo"}
+    assert data["submitted"] == {"agent": "implementer", "submitted_by": "bob"}
     assert data["spawned"] == {"n": 1}
 
 
