@@ -336,6 +336,23 @@ def read_progress(
     return [p for p in progress if isinstance(p, dict) and isinstance(p.get("label"), str)]
 
 
+def progress_entry(step: JournalStep, progress: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The run file's progress entry of ``step``: its own agent's (a label can run more than
+    once, a restarted step), else one with no agent id or a cached replay of the label; for a
+    step without an agent id, the first with its label. None without one."""
+    labelled = [e for e in progress if e.get("label") == step.label]
+    if not step.agent_id:
+        return next(iter(labelled), None)
+    own = [e for e in labelled if e.get("agentId") == step.agent_id]
+    # Another agent's entry is an earlier run of the label (this run has none yet, it is still
+    # running): never this step's. Only an entry without an agent id, or, for a completed step,
+    # a cached replay of the label (it carries the agent that measured it; a running step is
+    # never a replay), may stand in.
+    replay = step.status == "completed"
+    stand_in = [e for e in labelled if not e.get("agentId") or (replay and e.get("cached") is True)]
+    return next(iter(own or stand_in), None)
+
+
 def cached_label(
     prev_started_count: int, step: JournalStep, progress: list[dict[str, Any]] | None = None
 ) -> bool:
@@ -344,9 +361,9 @@ def cached_label(
     The run file's progress entry is authoritative (``cached: true``). Without an entry, a
     completed step whose ``started_count`` did not grow past the stored value was not re-run.
     """
-    for entry in progress or []:
-        if entry.get("label") == step.label:
-            return entry.get("cached") is True
+    entry = progress_entry(step, progress or [])
+    if entry is not None:
+        return entry.get("cached") is True
     return (
         step.status == "completed"
         and prev_started_count > 0

@@ -90,12 +90,20 @@ def build_command(
     corrective: bool = False,
 ) -> list[str]:
     data = settings.data_dir
+    # A single task that continues an earlier one starts as a fork of its session: the earlier
+    # context, under this task's own session id (a resume then resumes that new session).
+    fork = task.args_dict.get("fork_session") if not task.is_lifecycle else None
+    if mode == "resume":
+        session = ["--resume", session_id]
+    elif isinstance(fork, str) and fork:
+        session = ["--resume", fork, "--fork-session", "--session-id", session_id]
+    else:
+        session = ["--session-id", session_id]
     cmd = [
         settings.claude_bin,
         "-p",
         build_prompt(task, mode, corrective),
-        "--resume" if mode == "resume" else "--session-id",
-        session_id,
+        *session,
         "--agents",
         str(agents_path),
         "--mcp-config",

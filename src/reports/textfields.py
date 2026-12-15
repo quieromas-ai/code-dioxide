@@ -15,7 +15,8 @@ from pathlib import Path
 from src.redact import Redactor
 
 TITLE_CAP = 80
-PROGRESS_NOTE_CAP = 160
+# A whole status line (a pre-flight summary runs past 160): cut only a runaway line.
+PROGRESS_NOTE_CAP = 500
 ERROR_SUMMARY_CAP = 200
 DETAIL_SUMMARY_CAP = 160
 ELLIPSIS = "…"

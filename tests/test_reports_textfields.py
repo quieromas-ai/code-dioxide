@@ -94,7 +94,7 @@ def test_null_on_empty(redactor: Redactor, raw: str | None) -> None:
 
 def test_caps_per_spec() -> None:
     assert (TITLE_CAP, PROGRESS_NOTE_CAP, ERROR_SUMMARY_CAP, DETAIL_SUMMARY_CAP) == (
-        80, 160, 200, 160,
+        80, 500, 200, 160,
     )  # fmt: skip
 
 

@@ -63,7 +63,8 @@ async def test_activity_rows(reports: Env) -> None:
     assert set(life) == {
         "task", "agent", "project", "kind", "status", "stage", "stage_agent", "stage_model",
         "last_tool", "last_activity_at", "cost_usd", "tokens", "waiting_on", "since",
-        "submitted_by", "title", "progress_note", "progress_at",
+        "submitted_by", "title", "progress_note", "progress_at", "in_flight_tool",
+        "in_flight_since", "background_tasks",
     }  # fmt: skip
     assert rows["single"]["title"] == "Headline"
 

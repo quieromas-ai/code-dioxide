@@ -4,8 +4,12 @@ Keys not listed are dropped, so a field added to a payload later stays out of th
 someone lists it. What is listed carries ids, names, enum values, numbers and timestamps, plus four
 one-line text fields derived under ``src.reports.textfields`` (``title``, ``progress_note``,
 ``error_summary``, and an attempt's ``detail_summary``): first line only, redacted, capped.
-Full descriptions, errors, output text, return values, questions, answers and branch names
-(slugs of the description) never reach a reports caller.
+A task's ``branch`` is listed only when it is the branch template over the title text (the given
+title, else the description's first line) and the title's shaping leaves it as is
+(``branch_from_title``; else null): a slug of the title. Its ``live`` activity (tool names,
+times, and background task descriptions one line, redacted, capped) is listed too. Full
+descriptions, errors, output text, return values, questions and answers never reach a reports
+caller.
 """
 
 from typing import Any
@@ -21,6 +25,7 @@ STATUS_KEYS = (
     "resumes", "session_id", "run_id", "cost_usd", "cost_partial", "tokens_used", "waiting",
     "kill_reason", "recovery", "attempts_by_mode", "uncounted_attempts", "cost_complete",
     "output", "submitted_by", "title", "progress_note", "progress_at", "error_summary",
+    "kind", "agent", "branch", "live",
 )  # fmt: skip
 OUTPUT_KEYS = ("tokens_used", "cost_usd")
 STEP_KEYS = (
@@ -42,6 +47,8 @@ def reports_list(payload: dict[str, Any]) -> dict[str, Any]:
 
 def reports_status(payload: dict[str, Any]) -> dict[str, Any]:
     view = _only(payload, STATUS_KEYS)
+    if "branch" in view and payload.get("branch_from_title") is not True:
+        view["branch"] = None
     if isinstance(view.get("output"), dict):
         view["output"] = _only(view["output"], OUTPUT_KEYS)
     elif "output" in view:

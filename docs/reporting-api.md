@@ -117,7 +117,11 @@ fewer than 3). It has no cost estimate: cost per stage is not known. `submitted`
 plus `deduplicated_submissions` is the number of submit calls.
 
 **Stages.** A lifecycle task's steps carry their own numbers from the workflow's progress:
-agent type, model, `stage_tokens`, tool calls, last tool, duration. `stage` is the label without
+agent type, model, `stage_tokens`, tool calls, last tool, duration. The workflow reports them
+once a stage ends; while a stage runs, the server reads them from its live transcript (tool
+calls, the last tool other than the final `StructuredOutput`, the latest turn's context size,
+duration and last activity so far), so a running stage is not blank. A number the workflow
+does not report at the end (a stage killed mid-run, say) keeps its last live value. `stage` is the label without
 its `@aN` attempt suffix and `-rN` round segments (`review-r1-dx-reviewer-correctness@a1` →
 `review-dx-reviewer-correctness`); `label` stays as recorded. A stage served from cache on a
 resume keeps the numbers of the run that measured it; that run counts in `runs`, the replay in

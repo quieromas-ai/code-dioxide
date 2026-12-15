@@ -26,6 +26,7 @@ import os
 import secrets
 import tempfile
 import threading
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
@@ -370,3 +371,40 @@ def read_page(
         else:
             out.inodes.pop(feed.source.name, None)
     return Page(entries, out, exhausted)
+
+
+def read_tail(
+    sources: list[Source],
+    cursor: Cursor,
+    base: Redactor,
+    *,
+    cap: int,
+    limit: int,
+    full: bool,
+    merged: bool = False,
+) -> Page:
+    """The newest entries: every page is read from ``cursor`` to the end, and the last ones that
+    fit one page's caps (``limit`` entries, ``cap`` chars or bytes; at least one) are served with
+    the cursor at the end, so the next page continues with what is written after them. The
+    first page of a long log is its oldest; this is the page to read for what happens now."""
+    kept: deque[dict[str, Any]] = deque(maxlen=max(1, limit))
+    position = cursor
+    while True:
+        page = read_page(
+            sources, position, base, cap=cap, limit=max(limit, 200), full=full, merged=merged
+        )
+        kept.extend(page.entries)
+        position = page.cursor
+        if page.exhausted or not page.entries:
+            break
+    entries: list[dict[str, Any]] = []
+    used = 0
+    for entry in reversed(kept):
+        line = entry["line"]
+        size = len(line.encode("utf-8", "replace")) if full else len(line)
+        if entries and used + size > cap:
+            break
+        entries.append(entry)
+        used += size
+    entries.reverse()
+    return Page(entries, position, True)

@@ -29,7 +29,7 @@ from src.lifecycle_args import build_lifecycle_args
 from src.logpager import iso
 from src.progress import STAGE_TEXT
 from src.serverlog import LOGGER_NAME
-from src.stages import WORKFLOW_SUBAGENT, stage_numbers
+from src.stages import WORKFLOW_SUBAGENT, StageNumbers, stage_numbers
 from src.stream import WorkflowAck
 from src.tasks import Task
 from src.usage import Usage
@@ -336,7 +336,8 @@ async def _mirror(
             found = measured.get(step.label, Measured((None, None), None, None))
             row = rows.get(step.label)
             written = await _upsert(
-                db, task.id, attempt.n, step, row, progress, git, found.times, found.meta
+                db, task.id, attempt.n, step, row, progress, git, found.times, found.meta,
+                found.live,
             )  # fmt: skip
             for type_, data in stage_events(step, row, written, found.times[0]):
                 await engine._event(db, task.id, type_, data)
@@ -381,12 +382,14 @@ class Measured:
     """A step's transcript readings: real ``times`` (``(None, None)`` when already final),
     billed ``usage`` once completed, and the transcript's last record time (``ended``), which
     places the agent run in an attempt. ``meta`` is the stage's spawn-time meta (None when
-    unknown)."""
+    unknown). ``live``: a running step's tool calls, last tool, tokens, duration and last
+    activity so far (the progress entry has them only once the stage ends)."""
 
     times: tuple[float | None, float | None]
     usage: dict[str, journal.StageModelUsage] | None
     ended: float | None
     meta: journal.StageMeta | None = None
+    live: StageNumbers | None = None  # a running step's numbers so far, from its transcript
 
 
 @dataclasses.dataclass(frozen=True)
@@ -433,8 +436,103 @@ def _measured(
         read = journal.step_times(source)
         usage = journal.step_usage(source, step.agent_id) if step.status == "completed" else None
         meta = None if final else journal.step_meta(source)
-        out[step.label] = Measured((None, None) if final else read, usage, read[1], meta)
+        live = _live_numbers(source, step.agent_id, read) if step.status == "running" else None
+        out[step.label] = Measured((None, None) if final else read, usage, read[1], meta, live)
     return out
+
+
+# Stage agents end with this call (the structured result): not the work's last tool.
+RESULT_TOOL = "StructuredOutput"
+
+
+@dataclasses.dataclass
+class _LiveRead:
+    """Where the incremental reading of one running transcript stands."""
+
+    offset: int = 0
+    tool_ids: set[str] = dataclasses.field(default_factory=set)
+    last_tool: str | None = None
+    context: int | None = None
+    foreign: bool = False  # the transcript belongs to another agent
+
+
+_live_reads: dict[tuple[str, str], _LiveRead] = {}
+
+
+def _live_numbers(
+    source: Path,
+    agent_id: str,
+    times: tuple[float | None, float | None],
+    now: float | None = None,
+) -> StageNumbers | None:
+    """A running step's numbers so far from its live transcript, read incrementally: each
+    mirror parses only the complete lines appended since the last one (the mirror runs every
+    few seconds; a transcript can grow to tens of MB). Tool calls once per id, the last tool
+    other than the final ``StructuredOutput``, the latest turn's context size (input + cache
+    read + cache write, the unit of a progress entry's ``tokens``). ``duration_s`` runs to
+    ``now`` (default: the clock), so a stage in a long silent command keeps counting."""
+    key = (str(source), agent_id)
+    read = _live_reads.get(key) or _LiveRead()
+    try:
+        with source.open("rb") as handle:
+            if handle.seek(0, 2) < read.offset:  # replaced or truncated: start over
+                read = _LiveRead()
+            handle.seek(read.offset)
+            chunk = handle.read()
+    except OSError:
+        return None
+    end = chunk.rfind(b"\n") + 1
+    for line in chunk[:end].splitlines():
+        _live_line(read, line, agent_id)
+    read.offset += end
+    if len(_live_reads) > 256:
+        _live_reads.clear()
+    _live_reads[key] = read
+    if read.foreign:
+        return None
+    start, last = times
+    return StageNumbers(
+        agent_type=None, model=None, stage_tokens=read.context, tool_calls=len(read.tool_ids),
+        last_tool=read.last_tool,
+        duration_s=(time.time() if now is None else now) - start if start is not None else None,
+        last_progress_at=last,
+    )  # fmt: skip
+
+
+def _live_line(read: _LiveRead, line: bytes, agent_id: str) -> None:
+    if b'"assistant"' not in line:
+        return
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return
+    if not isinstance(record, dict):
+        return
+    message = record.get("message")
+    if record.get("type") != "assistant" or not isinstance(message, dict):
+        return
+    owner = record.get("agentId")
+    if isinstance(owner, str) and owner != agent_id:
+        read.foreign = True
+        return
+    usage = message.get("usage")
+    if isinstance(usage, dict):
+        context = sum(
+            value
+            for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            if isinstance(value := usage.get(name), int) and value >= 0
+        )
+        if context > 0:  # a synthetic (error or interrupt) turn reports zero usage
+            read.context = context
+    content = message.get("content")
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        use_id, name = block.get("id"), block.get("name")
+        if isinstance(use_id, str) and isinstance(name, str):
+            read.tool_ids.add(use_id)
+            if name != RESULT_TOOL:
+                read.last_tool = name
 
 
 def _files_changed(
@@ -458,6 +556,18 @@ def _files_changed(
     return {step.label: files for step in newly_done}
 
 
+def _fill(numbers: StageNumbers, live: StageNumbers) -> StageNumbers:
+    """The progress entry's numbers, each missing one taken from the live transcript reading."""
+    return StageNumbers(
+        *(
+            mine if mine is not None else theirs
+            for mine, theirs in zip(
+                dataclasses.astuple(numbers), dataclasses.astuple(live), strict=True
+            )
+        )
+    )
+
+
 async def _upsert(
     db: aiosqlite.Connection,
     task_id: str,
@@ -468,6 +578,7 @@ async def _upsert(
     git: tuple[str | None, str | None],
     measured: tuple[float | None, float | None] = (None, None),
     meta: journal.StageMeta | None = None,
+    live: StageNumbers | None = None,
 ) -> dict[str, Any]:
     """Upsert one step row; returns what the row now says (``cached``, ``started_at``,
     ``finished_at``, ``agent_type``, ``model``) for the stage events, and ``built_in`` (a script
@@ -500,8 +611,10 @@ async def _upsert(
     )
     # A cached (replayed) entry or a missing number keeps the stored one: it belongs to the run
     # that measured the stage.
-    entry = next((e for e in progress if e.get("label") == step.label), None)
+    entry = journal.progress_entry(step, progress)
     numbers = stage_numbers(entry)
+    if live is not None and step.status == "running":
+        numbers = _fill(numbers, live)
     agent_type = numbers.agent_type or (meta.agent_type if meta else None)
     model = numbers.model or (meta.model if meta else None)
     await db.execute(

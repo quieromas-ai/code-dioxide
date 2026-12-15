@@ -359,6 +359,8 @@ def test_schemas_require_a_checks_list(label: str) -> None:
     jsonschema.validate(without | {"checks": [CHECK, optional]}, schema)
     for source in ("executed", "cached", "reused", "not_verified"):
         jsonschema.validate(without | {"checks": [CHECK | {"source": source}]}, schema)
+    for result in ("pass", "fail", "not_run"):
+        jsonschema.validate(without | {"checks": [CHECK | {"result": result}]}, schema)
     bad_entries = [
         CHECK | {"source": "trust-me"}, CHECK | {"result": "maybe"},
         CHECK | {"tests_executed": -1}, CHECK | {"tests_executed": 1.5},
@@ -386,6 +388,10 @@ def test_review_and_qa_prompts_share_the_claims_wording(label: str) -> None:
         "no tests ran). Fix the invocation and re-run, or record the check as not_verified."
     ) in flat
     assert "Fill tests_executed when the runner prints a count" in flat
+    assert (
+        "A check you could not run at all (no device or simulator, a missing tool) has result "
+        "not_run and source not_verified, never fail; say why in evidence."
+    ) in flat
     for runner in ("pytest", "gradle", "--rerun-tasks"):
         assert runner not in prompt.lower()
 
@@ -1441,3 +1447,52 @@ def test_pinned_plan_replan_takes_the_amend_model_when_set(gate: str) -> None:
     assert cheap["model"] == "cheap-model" and "model" in cheap["optionKeys"]
     plain = _call(_pinned_amend_run(gate), "plan@a1")
     assert plain["model"] is None and "model" not in plain["optionKeys"]
+
+
+def test_merge_prompt_never_points_at_the_checked_out_log() -> None:
+    """The subject comes from the brief and the branch's own commits; conventions from the base
+    branch's log, never the repo checkout's HEAD (which may be unrelated work)."""
+    merge = _call(_run(_args(), _responses()), "merge")["prompt"]
+    assert f"git -C '{WORKTREE}' log 'main..dioxide/feature-t1'" in merge
+    assert "git -C '/srv/repos/app' log 'main'" in merge
+    assert "git -C '/srv/repos/app' log`" not in merge
+    assert f"{RUN_DIR}/inputs/brief.md" in merge
+    assert "never copy an existing commit's subject" in merge
+
+
+def test_given_merge_subject_is_passed_verbatim() -> None:
+    given = f"{RUN_DIR}/inputs/merge-subject.txt"
+    out = _run(_args(merge_subject_file=given), _responses())
+    merge = _call(out, "merge")["prompt"]
+    assert f"'squash' 't-1' '{given}' 'given'" in merge
+    assert "do not write one" in merge
+    assert "out/merge-subject.txt" not in merge
+    assert out["return"]["status"] == "completed"
+
+
+def test_merge_strategy_none_never_merges() -> None:
+    out = _run(_args(merge_strategy="none"), _responses())
+    assert not any(label.startswith("merge") for label in _labels(out))
+    assert not any("merge.sh" in c["prompt"] for c in out["calls"])
+    ret = out["return"]
+    assert ret["status"] == "completed"
+    assert ret["result"]["merged"] is False
+    assert ret["result"]["approved_head"] == "h-qa"
+    assert ret["result"]["gate"] == "green"
+    assert "merge_sha" not in ret["result"]
+    assert ret["stage"] == "qa-r1"  # a real step label
+    assert "deploy" in _labels(out)  # a planned deploy still runs; only the merge is skipped
+
+
+def test_merge_rerun_after_a_block_is_told_the_reason() -> None:
+    go = {"action": "continue", "extra_rounds": 0, "guidance": ""}
+    answers = [{"k": 1, "label": "merge", "mode": "after"}]
+    requalified = _responses(merge=[BLOCKED]) | {
+        "interpret-merge-1": [go], "qa-r1@a1": [GREEN], "merge@a1": [MERGED],
+    }  # fmt: skip
+    out = _run(_args(answers=answers), requalified)
+    assert BLOCKED["reason"] not in _call(out, "merge")["prompt"]
+    assert (
+        f"The previous merge attempt was refused: {BLOCKED['reason']}"
+        in _call(out, "merge@a1")["prompt"]
+    )

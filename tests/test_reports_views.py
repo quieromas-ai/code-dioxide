@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any
 
 from src.auth import Access
@@ -56,3 +57,74 @@ async def test_admin_and_content_see_unchanged_task_routes(env: Env) -> None:
                 body = (await client.get(path)).json()
                 assert body == json.loads(json.dumps(payload)), (access, path)
                 assert SECRET in json.dumps(body)
+
+
+async def test_reports_scope_shows_kind_agent_and_title_derived_branch(env: Env) -> None:
+    """kind and agent are listed; the branch only when it is the template over the description's
+    first line (the title), never a branch carrying more of the description."""
+    roles = env.engine.roles
+    assert roles is not None
+    good = roles.branch_name("Fix the widget\nmore detail", "t-good-0001")
+    await insert_task(
+        "t-good-0001", kind="lifecycle", description="Fix the widget\nmore detail", branch=good,
+        status="completed", created_at=1.0,
+    )  # fmt: skip
+    await plant("t2")
+    async with client_as(env, Access.reports) as client:
+        shown = (await client.get("/api/v1/tasks/t-good-0001")).json()
+        hidden = (await client.get("/api/v1/tasks/t2")).json()
+    assert (shown["kind"], shown["branch"]) == ("lifecycle", good)
+    assert shown["agent"] is not None
+    assert "branch_from_title" not in shown
+    assert hidden["branch"] is None and hidden["kind"] == "lifecycle"
+
+
+async def test_reports_scope_hides_branch_beyond_the_title(env: Env) -> None:
+    """The branch is hidden unless it is the slug of the shown title's text as is: not when it
+    carries a description line an explicit title replaced, nor a line the redactor or the home
+    mapping changes."""
+    roles = env.engine.roles
+    assert roles is not None
+    home = str(Path.home())
+    cases = {
+        "t-title-0001": ("Patch the payroll export\nmore", "Customer fix"),  # slug of description
+        "t-home-00001": (f"Fix {home}/app crash", None),
+        "t-redact-001": ("Rotate password=hunter2-example now", None),
+        "t-pastcap-01": ("日" * 90 + " acquire the target q3", None),  # slug past the title cap
+        "t-cap81-0001": ("x" * 81, None),  # one past the title cap
+    }
+    for task_id, (description, title) in cases.items():
+        await insert_task(
+            task_id, kind="lifecycle", description=description, title=title,
+            branch=roles.branch_name(description, task_id), status="completed", created_at=1.0,
+        )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        for task_id in cases:
+            body = (await client.get(f"/api/v1/tasks/{task_id}")).json()
+            assert body["branch"] is None, task_id
+
+
+async def test_reports_scope_shows_a_branch_named_after_the_given_title(env: Env) -> None:
+    roles = env.engine.roles
+    assert roles is not None
+    branch = roles.branch_name("Customer fix", "t-named-0001")
+    await insert_task(
+        "t-named-0001", kind="lifecycle", description="Patch the payroll export", branch=branch,
+        title="Customer fix", status="completed", created_at=1.0,
+    )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        body = (await client.get("/api/v1/tasks/t-named-0001")).json()
+    assert body["branch"] == branch and "customer-fix" in branch
+
+
+async def test_reports_scope_shows_a_branch_of_a_title_at_the_cap(env: Env) -> None:
+    roles = env.engine.roles
+    assert roles is not None
+    description = "x" * 80
+    await insert_task(
+        "t-cap80-0001", kind="lifecycle", description=description, status="completed",
+        branch=roles.branch_name(description, "t-cap80-0001"), created_at=1.0,
+    )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        body = (await client.get("/api/v1/tasks/t-cap80-0001")).json()
+    assert body["branch"] is not None

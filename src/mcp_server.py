@@ -73,6 +73,16 @@ RETURN_KEYS: dict[str, frozenset[str]] = {
             "progress_note",
             "progress_at",
             "error_summary",
+            "kind",
+            "agent",
+            "branch",
+            "branch_from_title",
+            "live",
+            "live.last_activity_at",
+            "live.last_tool",
+            "live.in_flight_tool",
+            "live.in_flight_since",
+            "live.background_tasks",
         }
     ),
     "prompt_agent": frozenset(
@@ -269,12 +279,18 @@ class ToolProvider:
         return self._out(engine, listed)
 
     async def get_task_logs(
-        self, task_id: str, source: str | None, cursor: str | None, limit: int, full: bool
+        self,
+        task_id: str,
+        source: str | None,
+        cursor: str | None,
+        limit: int,
+        full: bool,
+        tail: bool = False,
     ) -> dict[str, Any]:
         """Entries are redacted line by line by the pager (not re-walked here)."""
         if (engine := self.engine) is None:
             return engine_unavailable()
-        return await debug.task_logs(engine, task_id, source, cursor, limit, full)
+        return await debug.task_logs(engine, task_id, source, cursor, limit, full, tail=tail)
 
     async def get_task_debug(self, task_id: str) -> dict[str, Any]:
         if (engine := self.engine) is None:
@@ -400,13 +416,16 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         cursor: str | None = None,
         limit: int = 200,
         full: bool = False,
+        tail: bool = False,
     ) -> dict[str, Any]:
         """Page through a task's logs (redacted); page with the returned next_cursor.
 
         source: engine | server | attempt-<n> | stderr-<n> | journal | step:<label> | script |
         inputs; omitted = merged timestamped timeline. done = nothing more and task finished.
+        Pages run oldest first; tail=true (no cursor) returns the newest entries instead, with a
+        next_cursor that follows what is written after them.
         """
-        return await provider.get_task_logs(task_id, source, cursor, limit, full)
+        return await provider.get_task_logs(task_id, source, cursor, limit, full, tail)
 
     async def get_task_debug(task_id: str) -> dict[str, Any]:
         """Debug view of a task: attempts, steps, workflow call, launch, timeline, bundle_url."""

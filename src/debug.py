@@ -40,6 +40,7 @@ from src.logpager import (
     load_key,
 )
 from src.logpager import read_page as _read_page
+from src.logpager import read_tail as _read_tail
 from src.redact import mask_leaves
 from src.runlocator import (
     RunLocator,
@@ -249,6 +250,7 @@ def _task_page(
     limit: int,
     full: bool,
     with_sources: bool = True,
+    tail: bool = False,
 ) -> dict[str, Any]:
     names: list[str] | None = None
     if with_sources:
@@ -269,7 +271,8 @@ def _task_page(
                 error["available_sources"] = names
             return error
         sources = [single]
-    page = _read_page(
+    read = _read_tail if tail else _read_page
+    page = read(
         sources, cursor, engine.redactor, cap=_caps(engine, full), limit=limit, full=full,
         merged=source is None,
     )  # fmt: skip
@@ -284,8 +287,12 @@ async def task_logs(
     limit: int = 200,
     full: bool = False,
     db: aiosqlite.Connection | None = None,
+    tail: bool = False,
 ) -> dict[str, Any]:
-    """``db``: the connection the task's rows are read on (default: the shared one)."""
+    """``db``: the connection the task's rows are read on (default: the shared one). ``tail``:
+    the newest entries instead of the oldest (no cursor: it always reads to the end)."""
+    if tail and cursor:
+        return {"error": "tail takes no cursor: page on with the returned next_cursor"}
     try:
         position = decode_cursor(cursor, _key(engine), _scope(task_id))
     except BadCursor:
@@ -296,7 +303,7 @@ async def task_logs(
 
     def page() -> dict[str, Any]:
         run = RunLocator(engine, view)
-        result = _task_page(engine, view, run, source, position, limit, full)
+        result = _task_page(engine, view, run, source, position, limit, full, tail=tail)
         if pruned(engine, view):
             result["run_store"] = PRUNED
         return result

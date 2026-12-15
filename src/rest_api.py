@@ -139,10 +139,11 @@ def build_router(
         cursor: str | None = None,
         limit: int = 200,
         full: bool = False,
+        tail: bool = False,
     ) -> Response:
         if (gone := await missing(task_id)) is not None:
             return gone
-        return payload(await provider.get_task_logs(task_id, source, cursor, limit, full))
+        return payload(await provider.get_task_logs(task_id, source, cursor, limit, full, tail))
 
     @router.get("/api/v1/tasks/{task_id}/debug", tags=["admin"])
     async def task_debug(task_id: str) -> Response:

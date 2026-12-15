@@ -21,6 +21,9 @@ DEFAULT_HOME = Path("~/.code-dioxide")
 CHILD_ENV_NAME = "child.env"  # credentials for the sessions dioxide starts (src.childenv)
 
 MERGE_STRATEGIES = ("squash", "pr")
+# A task may also pick "none" (input_context.merge_strategy): QA-approved, base left untouched.
+TASK_MERGE_STRATEGIES = (*MERGE_STRATEGIES, "none")
+MERGE_SUBJECT_MAX_CHARS = 4096
 # The levels `claude --effort <level>` accepts (Claude Code 2.1.x `--help`).
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # sweep_exempt names that would defeat the sweep: the task's claude, the shells the Bash tool

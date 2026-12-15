@@ -46,7 +46,7 @@ after a change.
 | `DIOXIDE_MODEL_FALLBACK` | `{}` (off) | Agent models to swap once when a task hits a rate limit, e.g. `{"fable":"opus"}`; see [Model fallback](#model-fallback). |
 | `DIOXIDE_CALL_MISMATCH_RETRIES` | `2` | Corrective resumes when the parent miscalls the workflow. |
 | `DIOXIDE_REVIEW_ROUNDS` / `DIOXIDE_QA_ROUNDS` | `3` / `3` | Fix rounds before asking a human. |
-| `DIOXIDE_MERGE_STRATEGY` | `squash` | `squash` (local commit on base, no push) or `pr` (push and `gh pr create`). |
+| `DIOXIDE_MERGE_STRATEGY` | `squash` | `squash` (local commit on base, no push) or `pr` (push and `gh pr create`). A task can override it with `input_context.merge_strategy`, which also accepts `none` (no merge stage; see [MCP tools](mcp-tools.md)). |
 | `DIOXIDE_RUN_RETENTION_DAYS` | `90` | Run stores of tasks that ended longer ago are deleted; `0` keeps all. |
 | `DIOXIDE_SWEEP_EXEMPT` | empty | Command names a sweep (killing a task's leftover processes) never kills; see [Process policy](reliability.md#process-policy). |
 | `DIOXIDE_REDACT_ENV_FILES` | `[]` | Extra `.env` files whose values are masked in everything served. |
@@ -143,7 +143,7 @@ qa: qa
 deployer: deployer             # optional; without it the deploy stage never runs
 lifecycle_agent: coordinator   # delegating to this agent runs the lifecycle workflow
 aliases: {}                    # e.g. {feature: coordinator}; an alias must not shadow an agent slug
-branch_template: "dioxide/{slug}-{id8}"   # must contain {id8}
+branch_template: "dioxide/{slug}-{id8}"   # must contain {id8}; {slug}: kebab of the title (given, else the description's first line), 40 chars
 ```
 
 Every named agent must exist. Give `lifecycle_agent` an agent of its own (the example ships

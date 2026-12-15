@@ -154,3 +154,23 @@ def test_plan_amend_model_must_not_be_empty(
     for blank in ("", "  "):
         with pytest.raises(ValueError, match="plan_amend_model"):
             Settings(home=tmp_path / "h", plan_amend_model=blank)
+
+
+def test_merge_options_from_the_task_context(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)  # merge_strategy="pr"
+    task = _task(tmp_path, "b", {"merge_strategy": "none", "merge_subject": "feat: x"})
+    args = build_lifecycle_args(task, settings, ROLES, verify_command=None)
+    assert args["merge_strategy"] == "none"
+    assert "merge_subject_file" not in args  # the input file is missing
+    subject = task.run_dir / "inputs" / "merge-subject.txt"
+    subject.parent.mkdir(parents=True)
+    subject.write_text("feat: x\n")
+    args = build_lifecycle_args(task, settings, ROLES, verify_command=None)
+    assert args["merge_subject_file"] == str(subject)
+
+
+def test_unvalidated_merge_strategy_falls_back_to_the_setting(tmp_path: Path) -> None:
+    """A task queued by an older version was never validated at submit."""
+    task = _task(tmp_path, "b", {"merge_strategy": "rebase"})
+    args = build_lifecycle_args(task, _settings(tmp_path), ROLES, verify_command=None)
+    assert args["merge_strategy"] == "pr"

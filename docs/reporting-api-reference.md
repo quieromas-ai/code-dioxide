@@ -56,8 +56,9 @@ completed stage is unknown), `tasks` (see **Stages** and **Stage cost** in
 
 **`/tasks` rows**: `task_id`, `agent`, `kind`, `status`, `priority`, `created_at`,
 `started_at`, `completed_at`, `stage` (lifecycle: the current stage), `cost_usd`,
-`uncounted_attempts`, `cost_complete`, `submitted_by`, `title`, `progress_note`, `progress_at`,
-`error_summary` (see **One-line text fields** below); admin and content also `description`
+`uncounted_attempts`, `cost_complete` (false while the task runs), `submitted_by`, `title`,
+`progress_note`, `progress_at`, `error_summary` (see **One-line text fields** below); admin and
+content also `description`
 (first 200 characters), `error`, `branch`, `worktree`. **`/tasks/{id}`** for the reports token: `task_id`,
 `status`, `started_at`, `completed_at`, `stage`, `steps` (`label`, `phase`, `status`,
 `started_count`, `cached`, `agent_id`, `started_at`, `finished_at`, `timing`), `running_steps`,
@@ -66,9 +67,20 @@ completed stage is unknown), `tasks` (see **Stages** and **Stage cost** in
 and fresh restarts, never answers), `attempts_by_mode` (`first`, `resume`, `fresh`: claimed
 attempts, answer resumes included), `uncounted_attempts`, `cost_complete`, `output`
 (`tokens_used`, `cost_usd`), `submitted_by`, `title`, `progress_note`, `progress_at`,
-`error_summary`.
+`error_summary`, `kind`, `agent`, `branch` (only when it is the branch template over the title
+text, the `title` given at submit else the description's first line, and the title's shaping
+left that line as is, else null; admin and content: always
+the branch, plus `branch_from_title`), `live`. `cost_complete` is false while the task runs (its
+running attempt's spend is not final). `live` (null unless running and the stream has been read):
+`last_activity_at`, `last_tool`, `in_flight_tool` and `in_flight_since` (a parent tool call
+without a result yet; single tasks), `background_tasks` (`description` one line, redacted,
+capped at 160; `type`; `started_at`): the session's running background tasks (a lifecycle's own
+Workflow run is not listed). A session that ended its turn while one runs stays alive and writes
+nothing until it finishes, so a quiet log with a background task listed is waiting, not stuck.
+`in_flight_tool` is the oldest parent call still running when several are.
 
-**One-line text fields.** The only text the reports token sees. Each is one line (the first
+**One-line text fields.** The only free text the reports token sees (besides `branch`, a slug
+of the title shown only when it adds nothing to it). Each is one line (the first
 line with content, leading markdown markers `#`, `-`, `*`, `>` and backticks stripped,
 whitespace collapsed), redacted before it is cut, with the server user's home directory shown
 as `~`, and capped with a closing `…`:
@@ -76,9 +88,10 @@ as `~`, and capped with a closing `…`:
 | Field | Source | Cap |
 |---|---|---|
 | `title` | the `title` given at submit, else the first line of the description; null when both are empty | 80 |
-| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 160 |
+| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 500 |
 | `error_summary` | the task's error, only while `status` is `failed` or `cancelled`, else null. An error holding a Python traceback gives its last line (the exception) | 200 |
 | `detail_summary` (attempt rows) | the attempt's detail, only when `outcome` is set and not `success`, else null; null too when the detail is JSON | 160 |
+| `live.background_tasks[].description` (`/tasks/{id}`, `/activity`) | the description the session gave a background task (a Bash `description`, say): model-written | 160 |
 
 `submitted_by` is who asked, as declared by the submitting client (not authenticated): the
 `submitted_by` argument of `delegate_task` / `prompt_agent`, else the MCP client's `clientInfo.name`,
@@ -115,7 +128,8 @@ no agent. MCP `get_agents` / `get_active_agents` count only submitted tasks as b
 `kind`, `status`, `stage`, `stage_agent`, `stage_model`, `last_tool`, `last_activity_at`,
 `cost_usd`, `tokens`, `waiting_on` (null while running; `human`, `rate_limit`, `backoff`,
 `sweep`, `sweep_unconfirmed`), `since` (when the attempt started or the wait began),
-`submitted_by`, `title`, `progress_note`, `progress_at` (as on `/tasks`).
+`submitted_by`, `title`, `progress_note`, `progress_at` (as on `/tasks`), `in_flight_tool`,
+`in_flight_since` (single tasks), `background_tasks` (as `live` on `/tasks/{id}`).
 
 **`/events` rows** (also the `event` events of the stream): `id`, `at`, `task` (null for engine
 events), `type`, `data`. The stream's `ready` event has data `{"after": <event id>}`. Types and
@@ -170,7 +184,8 @@ or a Read of `<worktree>/<path>`) or `skipped` with a reason for a path the bran
 add (an added file, a new test in particular, is reviewed as code: skipping it is listed); `[]` when every path is covered; null for other
 stages and when not knowable: no worktree, no stage transcript, a result without `coverage`);
 `claims_unverified`, review and QA stages, a warning computed on read, never a gate: the entries
-of the result's `checks` (`{command, result, source, evidence_path?, tests_executed?}`) with
+of the result's `checks` (`{command, result, source, evidence_path?, tests_executed?}`;
+`result` `pass`, `fail` or `not_run`, a check that never executed) with
 `source` `executed` or `cached` that the stage's own transcript does not back, each as
 `{"command", "source", "reason"}` (`command` is the claim's own text; nothing else of the
 transcript is exposed). An entry is backed when a Bash command of the transcript contains its

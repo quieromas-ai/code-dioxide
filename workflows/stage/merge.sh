@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # merge.sh <repo> <base> <branch> <worktree> <approved_head> <strategy> <task_id> <subject_file>
+#          [given]
+# "given" (optional 9th argument): the subject file is the caller's own message, used as is; the
+# copied-subject check below is skipped for it.
 #
 # Deterministic, idempotent merge of a task branch into <base>. stdout carries exactly one JSON
 # object; diagnostics go to stderr.
@@ -17,7 +20,10 @@
 #      (unresolvable or ambiguous -> needs_human); the branch tip must equal that full sha,
 #      strictly; the worktree index must match HEAD.
 #      The branch ref is never moved by this script. A merge left in progress in <worktree> by a
-#      killed earlier run (MERGE_HEAD, HEAD == <approved_head>) is aborted first.
+#      killed earlier run (MERGE_HEAD, HEAD == <approved_head>) is aborted first. A subject
+#      (first line of <subject_file>) equal to that of one of the last 50 commits of <base> or of
+#      the repo's checked-out HEAD, and not of a commit of the branch, is refused (needs_human):
+#      it was copied from another change.
 #   3. In <worktree>, compute the tree of <base> merged into the branch WITHOUT committing
 #      (merge --no-commit, write-tree), then restore worktree and index (merge --abort); a
 #      conflict -> needs_human.
@@ -43,14 +49,15 @@ set -euo pipefail
 
 NOTES_REF=refs/notes/dioxide
 MAX_RETRIES=3
+SUBJECT_LOOKBACK=50
 
 usage() {
   echo "usage: merge.sh <repo> <base> <branch> <worktree> <approved_head> <strategy> <task_id>" \
-    "<subject_file>" >&2
+    "<subject_file> [given]" >&2
   exit 2
 }
 
-[ "$#" -eq 8 ] || usage
+[ "$#" -eq 8 ] || { [ "$#" -eq 9 ] && [ "$9" = given ]; } || usage
 repo=$1
 base=$2
 branch=$3
@@ -59,6 +66,7 @@ approved=$5
 strategy=$6
 task_id=$7
 subject_file=$8
+subject_given=${9:-}
 
 [ -n "$task_id" ] || usage
 [ -s "$subject_file" ] || {
@@ -175,6 +183,27 @@ resolve_approved() {
   approved=$full
 }
 
+# needs_human when the subject (first line of subject_file) is the subject of a recent commit
+# that is not one of the branch's own commits: of <base> or of the repo's checked-out HEAD (an
+# unrelated branch, say). Such a subject was copied from another change's log.
+check_subject_not_copied() {
+  local subject own recent
+  [ -z "$subject_given" ] || return 0
+  subject=$(head -n 1 "$subject_file")
+  own=$(git -C "$repo" log --format=%s "$base_ref..$branch_ref" 2>/dev/null || true)
+  # here-strings, not printf | grep -q: with pipefail an early grep exit would SIGPIPE printf
+  if grep -qxF -- "$subject" <<<"$own"; then
+    return 0
+  fi
+  recent=$(
+    git -C "$repo" log -n "$SUBJECT_LOOKBACK" --format=%s "$base_ref" 2>/dev/null || true
+    git -C "$repo" log -n "$SUBJECT_LOOKBACK" --format=%s HEAD 2>/dev/null || true
+  )
+  if grep -qxF -- "$subject" <<<"$recent"; then
+    needs_human "merge subject \"$subject\" is the subject of an existing commit that is not on $branch (copied from another change?); write a subject that describes this change"
+  fi
+}
+
 has_merge_in_progress() {
   git -C "$worktree" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1
 }
@@ -194,6 +223,7 @@ merge_pr() {
     needs_human "branch not found: $branch"
   [ "$tip" = "$approved" ] ||
     needs_human "branch tip $tip differs from approved head $approved"
+  check_subject_not_copied
   remote=$(git -C "$repo" remote |
     awk 'NR==1{first=$0} $0=="origin"{o=1} END{print o ? "origin" : first}')
   [ -n "$remote" ] || needs_human "pr strategy requires a git remote; none configured"
@@ -242,6 +272,7 @@ merge_squash() {
     needs_human "branch tip $tip differs from approved head $approved"
   git -C "$worktree" diff --cached --quiet ||
     needs_human "worktree $worktree has staged, uncommitted changes; refusing to merge them"
+  check_subject_not_copied
 
   for attempt in $(seq 0 "$MAX_RETRIES"); do
     # 1 again: a concurrent run of the same task may have merged while this one was retrying

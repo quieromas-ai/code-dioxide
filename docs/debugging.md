@@ -12,7 +12,11 @@ can investigate.
 - **`get_task_logs`**: sources `engine`, `server`, `attempt-<n>`, `stderr-<n>`, `journal`,
   `step:<label>`, `script`, `inputs`; without a source, a merged timeline. A running step is read
   live. Pages hold up to 40,000 characters, or up to 5 MiB with `full=true`; continue with
-  `next_cursor` until `done`.
+  `next_cursor` until `done`. Pages run oldest first: for what a task is doing now, ask with
+  `tail=true` (the newest entries; its `next_cursor` follows later ones). A tail reads and
+  redacts the whole log each call; to keep following, page on with its `next_cursor`. A quiet log of a running
+  task is not by itself a stuck task: `check_task_status` `live.background_tasks` lists what the
+  session is waiting on.
 - **REST**, with the same bearer token:
   - `GET /api/v1/tasks/{id}/stream?source=` streams logs as Server-Sent Events; reconnect with
     `?cursor=<last id>` to miss nothing.

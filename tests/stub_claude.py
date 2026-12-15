@@ -131,9 +131,12 @@ class Ctx:
         parser.add_argument("--add-dir", nargs="+", action="extend", default=[])
         parser.add_argument("--strict-mcp-config", action="store_true")
         parser.add_argument("--verbose", action="store_true")
+        parser.add_argument("--fork-session", action="store_true")
         self.args, _unknown = parser.parse_known_args(argv)
         self.argv = argv
-        self.session: str = self.args.resume or self.args.session_id or str(uuid.uuid4())
+        # --fork-session: a new session (--session-id) that starts from --resume's context
+        resumed = None if self.args.fork_session else self.args.resume
+        self.session: str = resumed or self.args.session_id or str(uuid.uuid4())
         self.cwd = os.path.realpath(os.getcwd())
         home = os.environ.get("STUB_CLAUDE_HOME") or os.path.join(self.cwd, ".stub-claude-home")
         self.sdir = Path(home) / "projects" / slug(self.cwd) / self.session

@@ -33,6 +33,29 @@ class ParentToolUse:
 
 
 @dataclass(frozen=True)
+class ParentToolResult:
+    """The result of a parent tool call (not the Workflow call's): the call is no longer in
+    flight."""
+
+    tool_use_id: str
+
+
+@dataclass(frozen=True)
+class BackgroundTask:
+    description: str | None
+    task_type: str | None
+    started_at: float | None  # epoch seconds
+
+
+@dataclass(frozen=True)
+class BackgroundTasks:
+    """The session's full list of running background tasks (``background_tasks_changed``): a
+    session that ended its turn while one runs stays alive, silent, until it finishes."""
+
+    tasks: list[BackgroundTask]
+
+
+@dataclass(frozen=True)
 class WorkflowAck:
     tool_use_id: str
     run_id: str | None
@@ -121,6 +144,8 @@ Ev = (
     Init
     | WorkflowCall
     | ParentToolUse
+    | ParentToolResult
+    | BackgroundTasks
     | AssistantText
     | WorkflowAck
     | WorkflowDone
@@ -292,6 +317,22 @@ def last_interim_result(path: Path) -> Result | None:
         return None
 
 
+def _background_tasks(raw: Any) -> list[BackgroundTask]:
+    tasks: list[BackgroundTask] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        start = _num(item.get("start_time"))
+        tasks.append(
+            BackgroundTask(
+                description=_str(item.get("description")),
+                task_type=_str(item.get("task_type")),
+                started_at=start / 1000 if start is not None else None,
+            )
+        )
+    return tasks
+
+
 class StreamWatcher:
     """Reads complete lines from a growing stream file, from a remembered byte offset."""
 
@@ -358,6 +399,8 @@ class StreamWatcher:
                     mcp_servers=list(servers) if isinstance(servers, list) else [],
                 )
             ]
+        if subtype == "background_tasks_changed":
+            return [BackgroundTasks(_background_tasks(obj.get("tasks")))]
         if subtype == "task_notification":
             tool_use_id = _str(obj.get("tool_use_id"))
             if tool_use_id is None:
@@ -395,11 +438,14 @@ class StreamWatcher:
         events: list[Ev] = []
         meta = obj.get("tool_use_result")
         meta = meta if isinstance(meta, dict) else {}
+        parent = obj.get("parent_tool_use_id") is None
         for item in _content_items(obj):
             tool_use_id = _str(item.get("tool_use_id"))
-            if tool_use_id is None or tool_use_id not in self._workflow_ids:
+            if tool_use_id is None or item.get("type") != "tool_result":
                 continue
-            if item.get("type") != "tool_result":
+            if tool_use_id not in self._workflow_ids:
+                if parent:
+                    events.append(ParentToolResult(tool_use_id))
                 continue
             if item.get("is_error") is True:
                 events.append(

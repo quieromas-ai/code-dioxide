@@ -738,3 +738,79 @@ def test_verify_names_no_runner() -> None:
     text = VERIFY.read_text(encoding="utf-8").lower()
     for name in ("gradle", "pytest", "--rerun-tasks"):
         assert name not in text, name
+
+
+def test_merge_refuses_subject_copied_from_checked_out_branch(repo: Repo) -> None:
+    """The repo's checkout sits on an unrelated branch; a subject copied from its log is
+    refused before anything is committed, and the base does not move."""
+    task = repo.make_task("t1", "b.txt")
+    git(repo.path, "switch", "-q", "-c", "other-work")
+    commit_file(repo.path, "o.txt", "other\n", "fix(other): unrelated change on another branch")
+    task.subject_file.write_text("fix(other): unrelated change on another branch\n")
+    start = repo.base_sha()
+
+    result = repo.merge(task)
+    assert result["needs_human"] is True
+    assert "existing commit" in result["reason"]
+    assert repo.base_sha() == start
+    assert not repo.noted_commits_on_base("t1")
+
+    pr = run_json(MERGE, *repo.merge_args(task, "pr"))
+    assert pr["needs_human"] is True
+    assert "existing commit" in pr["reason"]
+
+
+def test_merge_refuses_subject_of_a_base_commit(repo: Repo) -> None:
+    commit_file(repo.path, "x.txt", "x\n", "chore: an earlier change on base")
+    task = repo.make_task("t1", "b.txt")
+    task.subject_file.write_text("chore: an earlier change on base\n\nbody\n")
+    start = repo.base_sha()
+
+    result = repo.merge(task)
+    assert result["needs_human"] is True
+    assert repo.base_sha() == start
+
+
+def test_merge_accepts_subject_of_the_branchs_own_commit(repo: Repo) -> None:
+    task = repo.make_task("t1", "b.txt")  # its commit subject is "wip t1"
+    task.subject_file.write_text("wip t1\n")
+
+    result = repo.merge(task)
+    assert "needs_human" not in result
+    assert git(repo.path, "log", "-1", "--format=%s", repo.base) == "wip t1"
+
+
+def test_merge_given_subject_skips_the_copied_check(repo: Repo) -> None:
+    """A caller-given message (9th argument "given") is deliberate: a re-land may reuse a
+    subject that is still in the base's recent log."""
+    commit_file(repo.path, "x.txt", "x\n", "feat(x): add the thing")
+    task = repo.make_task("t1", "b.txt")
+    task.subject_file.write_text("feat(x): add the thing\n")
+
+    refused = repo.merge(task)
+    assert refused["needs_human"] is True
+    given = run_json(MERGE, *repo.merge_args(task), "given")
+    assert "needs_human" not in given
+    assert git(repo.path, "log", "-1", "--format=%s", repo.base) == "feat(x): add the thing"
+
+
+def test_merge_ninth_argument_must_be_given(repo: Repo) -> None:
+    task = repo.make_task("t1", "b.txt")
+    done = run_script(MERGE, *repo.merge_args(task), "other")
+    assert done.returncode == 2
+    assert done.stdout == ""
+
+
+def test_merge_own_subject_found_among_many_branch_commits(repo: Repo) -> None:
+    """The exemption holds when the branch log is larger than a pipe buffer (no SIGPIPE miss)."""
+    task = repo.make_task("t1", "b.txt")
+    long_tail = "y" * 200
+    for i in range(400):
+        git(task.worktree, "commit", "-q", "--allow-empty", "-m", f"step {i} {long_tail}")
+    # the newest branch commit matches: grep stops at the log's first line, ~80 KiB unread
+    git(task.worktree, "commit", "-q", "--allow-empty", "-m", "chore: shared subject")
+    commit_file(repo.path, "x.txt", "x\n", "chore: shared subject")
+    head = git(task.worktree, "rev-parse", "HEAD")
+    task.subject_file.write_text("chore: shared subject\n")
+    result = run_json(MERGE, *repo.merge_args(task, head=head))
+    assert "needs_human" not in result

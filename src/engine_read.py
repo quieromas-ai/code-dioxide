@@ -46,6 +46,67 @@ def observed_fields(task: Task, redactor: Redactor) -> dict[str, Any]:
     }
 
 
+BACKGROUND_DESCRIPTION_CAP = 160
+WORKFLOW_TASK = "local_workflow"  # the background task type of a Workflow run
+
+
+def _branch_from_title(engine: "TaskEngine", task: Task) -> bool:
+    """Whether the branch name is exactly the current template over the task's title text (the
+    title given at submit, else the description's first line) and the title's shaping
+    (redaction, the home dir as ~, markers) leaves that line as is: the branch then shows
+    nothing the title does not (reports scope shows the branch only then)."""
+    roles = engine.roles
+    source = task.title if task.title is not None else task.description
+    if not task.branch or roles is None or source is None:
+        return False
+    first = source.split("\n", 1)[0]
+    # Unchanged by the title's shaping and within its cap: the slug can hold nothing past it.
+    if one_line(first, TITLE_CAP, engine.redactor) != first:
+        return False
+    try:
+        return task.branch == roles.branch_name(source, task.id)
+    except (KeyError, IndexError, ValueError):
+        return False
+
+
+async def live_activity(
+    engine: "TaskEngine", task: Task, db: aiosqlite.Connection
+) -> dict[str, Any] | None:
+    """What a running task's open attempt is doing, as its watcher last read the stream: the
+    last stream activity, the last parent tool, the parent tool call still in flight (single
+    tasks; a lifecycle's parent is in its Workflow call) and the session's running background
+    tasks (descriptions one line, redacted, capped). None when the task is not running or the
+    watcher has not read the stream yet."""
+    if task.status != "running":
+        return None
+    async with db.execute(
+        "SELECT MAX(n) AS n FROM attempts WHERE task_id = ? AND ended_at IS NULL", (task.id,)
+    ) as cur:
+        n = (await cur.fetchone() or {"n": None})["n"]
+    cached = None if n is None else engine.activity.get(task.id, n)
+    if cached is None:
+        return None
+    flight = cached.oldest_in_flight() if not task.is_lifecycle else None
+    # A lifecycle's own Workflow run is a background task of its parent: always there.
+    background = [
+        b for b in cached.background if not (task.is_lifecycle and b.task_type == WORKFLOW_TASK)
+    ]
+    return {
+        "last_activity_at": iso_or_none(cached.last_event_at),
+        "last_tool": cached.last_tool,
+        "in_flight_tool": None if flight is None else flight.name,
+        "in_flight_since": None if flight is None else iso(flight.since),
+        "background_tasks": [
+            {
+                "description": one_line(b.description, BACKGROUND_DESCRIPTION_CAP, engine.redactor),
+                "type": b.task_type,
+                "started_at": iso_or_none(b.started_at),
+            }
+            for b in background
+        ],
+    }
+
+
 def _encode_cursor(created_at: float, task_id: str) -> str:
     return base64.urlsafe_b64encode(json.dumps([created_at, task_id]).encode()).decode()
 
@@ -97,11 +158,17 @@ async def status(engine: "TaskEngine", task_id: str) -> dict[str, Any]:
         "cost_partial": partial,
         "tokens_used": tokens,
         "uncounted_attempts": uncounted,
-        "cost_complete": uncounted == 0,
+        # A running attempt's spend is not final (``partial``): never complete while it runs.
+        "cost_complete": uncounted == 0 and task.status != "running",
         "waiting": waiting,
         "kill_reason": task.kill_reason,
         "recovery": _recovery(engine, task, waiting, ended_wait=ended_wait),
         "attempts_by_mode": await _attempts_by_mode(db, task.id),
+        "kind": task.kind,
+        "agent": task.agent,
+        "branch": task.branch,
+        "branch_from_title": _branch_from_title(engine, task),
+        "live": await live_activity(engine, task, db),
         **observed_fields(task, engine.redactor),
     }
 
@@ -332,7 +399,7 @@ async def list_tasks(
             "stage": _stage(t, steps.get(t.id, [])),
             "cost_usd": costs.get(t.id, 0.0),
             "uncounted_attempts": uncounted.get(t.id, 0),
-            "cost_complete": not uncounted.get(t.id, 0),
+            "cost_complete": not uncounted.get(t.id, 0) and t.status != "running",
             **observed_fields(t, engine.redactor),
         }
         for t in page

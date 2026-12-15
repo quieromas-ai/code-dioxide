@@ -177,11 +177,13 @@ class RunStore:
         brief: str | None,
         pinned_plan: Any = None,
         verify_command: str | None = None,
+        merge_subject: str | None = None,
     ) -> None:
         """``brief.md`` (None: the existing one is kept) and, when given, the pinned plan as
-        ``plan.json`` and the declared verify command verbatim as ``verify-command`` (it reaches
-        the verify script by path, never through prompt text); the inputs directory is sealed
-        afterwards (only the engine adds to it)."""
+        ``plan.json``, the declared verify command verbatim as ``verify-command`` (it reaches
+        the verify script by path, never through prompt text) and the caller's merge commit
+        message as ``merge-subject.txt`` (the merge script reads it by path, verbatim); the
+        inputs directory is sealed afterwards (only the engine adds to it)."""
         self._ensure(task_id)
         paths = self.paths(task_id)
         _unseal(paths.inputs_dir)
@@ -193,11 +195,17 @@ class RunStore:
                 write_atomic(paths.inputs_dir / "plan.json", plan.encode(), READ_ONLY)
             if verify_command is not None:
                 write_atomic(self.verify_command_path(task_id), verify_command.encode(), READ_ONLY)
+            if merge_subject is not None:
+                text = merge_subject if merge_subject.endswith("\n") else merge_subject + "\n"
+                write_atomic(self.merge_subject_path(task_id), text.encode(), READ_ONLY)
         finally:
             _seal(paths.inputs_dir)
 
     def verify_command_path(self, task_id: str) -> Path:
         return self.paths(task_id).inputs_dir / "verify-command"
+
+    def merge_subject_path(self, task_id: str) -> Path:
+        return self.paths(task_id).inputs_dir / "merge-subject.txt"
 
     def retire_plan(self, task_id: str, n: int) -> Path | None:
         """Move a pinned ``inputs/plan.json`` that is no longer current out of ``inputs/`` (no

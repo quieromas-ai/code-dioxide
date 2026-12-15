@@ -12,10 +12,12 @@ import pytest
 from src import engine_lifecycle, journal
 from src.database import close_db, get_db, init_db, write_tx
 from src.engine import TaskEngine
+from src.engine_submit import Attribution
 from src.journal import JournalStep, slug, step_transcript_path
 from src.launcher import CALL_PREFIX, SCRIPT_NAME
 from src.mcp_server import ToolProvider
 from src.runstore import RunStore
+from src.stream import BackgroundTask, BackgroundTasks, ParentToolUse
 from src.tasks import LATE_WORKFLOW_CALL
 from tests.helpers import (
     Env,
@@ -154,6 +156,60 @@ async def test_declaration_edit_applies_to_later_submits(env: Env) -> None:
     second = await task_row(await lifecycle(env, "Build after"))
     assert not (first.run_dir / "inputs" / "verify-command").exists()
     assert (second.run_dir / "inputs" / "verify-command").read_text() == "make later"
+
+
+@pytest.mark.parametrize(
+    ("context", "error"),
+    [
+        ({"merge_strategy": "rebase"}, "merge_strategy must be one of squash, pr, none"),
+        ({"merge_subject": ""}, "non-empty first line"),
+        ({"merge_subject": "\nbody only"}, "non-empty first line"),
+        ({"merge_subject": 42}, "non-empty first line"),
+        ({"merge_subject": "x" * 5000}, "longer than 4096"),
+    ],
+)
+async def test_bad_merge_options_rejected(env: Env, context: dict[str, Any], error: str) -> None:
+    sub = await submit(env, "Build it", agent="team-leader", input_context=context)
+    assert sub["status"] == "rejected"
+    assert error in sub["error"]
+
+
+async def test_merge_options_are_a_sealed_input_and_frozen_args(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = {"merge_strategy": "none", "merge_subject": "feat(x): the given subject"}
+    sub = await submit(env, "Build it", agent="team-leader", input_context=context)
+    task = await task_row(str(sub["task_id"]))
+    subject_file = task.run_dir / "inputs" / "merge-subject.txt"
+    assert subject_file.read_text() == "feat(x): the given subject\n"
+    assert mode(subject_file) == 0o444
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    await env.engine.start()
+    st = await wait_status(env.engine, task.id, *ENDED)
+    assert st["status"] == "completed", st
+    args = (await task_row(task.id)).args_dict
+    assert args["merge_strategy"] == "none"
+    assert args["merge_subject_file"] == str(subject_file)
+
+
+async def test_task_without_merge_options_uses_the_setting(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = await task_row(await lifecycle(env))
+    assert not (task.run_dir / "inputs" / "merge-subject.txt").exists()
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    await env.engine.start()
+    st = await wait_status(env.engine, task.id, *ENDED)
+    assert st["status"] == "completed", st
+    args = (await task_row(task.id)).args_dict
+    assert args["merge_strategy"] == env.settings.merge_strategy
+    assert "merge_subject_file" not in args
+
+
+async def test_single_task_ignores_merge_options(env: Env) -> None:
+    sub = await submit(env, "just answer", input_context={"merge_strategy": "rebase"})
+    task = await task_row(str(sub["task_id"]))
+    assert not (task.run_dir / "inputs" / "merge-subject.txt").exists()
 
 
 async def test_single_task_gets_no_verify_input(env: Env) -> None:
@@ -1160,3 +1216,36 @@ async def test_resumed_session_usage_counted_once(
     assert [a["cost_usd"] for a in attempts] == [pytest.approx(0.0125), pytest.approx(0.0125)]
     (item,) = (await env.engine.list(None, None, 10, None))["tasks"]
     assert item["cost_usd"] == pytest.approx(0.025)
+
+
+async def test_lifecycle_live_hides_its_own_workflow_run(env: Env) -> None:
+    """A lifecycle parent's Workflow run is itself a background task: never listed; a stage's
+    other background work of the parent is. No in-flight call (the parent is in its Workflow)."""
+    task_id = await lifecycle(env)
+    async with write_tx() as db:
+        await db.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+        await db.execute(
+            "INSERT INTO attempts (task_id, n, started_at) VALUES (?, 1, 1.0)", (task_id,)
+        )
+    tasks = [
+        BackgroundTask("the workflow", "local_workflow", 10.0),
+        BackgroundTask("a long shell", "local_bash", 20.0),
+    ]
+    env.engine.activity.update(
+        task_id, 1, [ParentToolUse("w1", "Workflow"), BackgroundTasks(tasks)], 30.0
+    )
+    live = (await env.engine.status(task_id))["live"]
+    assert [b["description"] for b in live["background_tasks"]] == ["a long shell"]
+    assert live["in_flight_tool"] is None
+
+
+async def test_lifecycle_branch_is_named_after_the_given_title(env: Env) -> None:
+    sub = await submit(
+        env, "Patch the payroll export\nwith details", agent="team-leader",
+        attribution=Attribution(submitted_by=None, title="Customer fix"),
+    )  # fmt: skip
+    task = await task_row(str(sub["task_id"]))
+    assert task.branch is not None and "customer-fix" in task.branch
+    assert "payroll" not in task.branch
+    untitled = await task_row(await lifecycle(env, "Patch the payroll export\nmore"))
+    assert untitled.branch is not None and "patch-the-payroll-export" in untitled.branch

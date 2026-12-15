@@ -236,11 +236,16 @@ async def test_progress_written_once_per_change(env: Env, monkeypatch: pytest.Mo
     assert writes == 1
     task = await task_row("t1")
     assert task.progress_note == "Running the suite in ~/x" and task.progress_at is not None
-    book.update("t1", 1, [AssistantText("x" * 300)], 3.0)
+    whole = "Pre-flight: project=~/p. Protocol: loaded. " + "step " * 40 + "Memory: atlas read."
+    book.update("t1", 1, [AssistantText(whole)], 3.0)  # a long status line is kept whole
     await progress.record(env.engine, attempt, state)
     assert writes == 2
+    assert (await task_row("t1")).progress_note == whole
+    book.update("t1", 1, [AssistantText("x" * 900)], 4.0)
+    await progress.record(env.engine, attempt, state)
+    assert writes == 3
     note = (await task_row("t1")).progress_note
-    assert note is not None and len(note) == 160 and note.endswith("…")
+    assert note is not None and len(note) == 500 and note.endswith("…")
 
 
 async def test_progress_note_redacted(env: Env) -> None:

@@ -450,3 +450,26 @@ def test_call_in_prompt_roundtrip_with_new_suffix(tmp_path: Path, mode: Mode) ->
     assert "never say whether it will be resumed" in CALL_SUFFIX
     assert call_in_prompt(build_prompt(task, mode)) == expected
     assert call_in_prompt(build_prompt(task, mode, corrective=True)) == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("first", ["--resume", "earlier-sid", "--fork-session", "--session-id", "new-sid"]),
+        ("fresh", ["--resume", "earlier-sid", "--fork-session", "--session-id", "new-sid"]),
+        ("resume", ["--resume", "new-sid"]),  # its own (forked) session, never a new fork
+    ],
+)
+def test_build_command_continues_an_earlier_session(
+    settings: Settings, store: RunStore, mode: str, expected: list[str]
+) -> None:
+    paths = store.paths(TASK_ID)
+    args = {"task_id": TASK_ID, "run_dir": str(paths.run_dir), "fork_session": "earlier-sid"}
+    task = make_task(paths.run_dir, kind="single", agent="dx-eng", args_json=json.dumps(args))
+    argv = build_command(
+        settings=settings, task=task, mode=mode, session_id="new-sid", paths=paths,  # type: ignore[arg-type]
+        agents_path=AGENTS_FILE,
+    )  # fmt: skip
+    i = argv.index("--resume")
+    assert argv[i : i + len(expected)] == expected
+    assert argv.count("--session-id") == (0 if mode == "resume" else 1)

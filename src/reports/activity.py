@@ -8,6 +8,7 @@ import aiosqlite
 from src.engine import TaskEngine
 from src.engine_read import (
     iso_or_none,
+    live_activity,
     observed_fields,
     open_attempt_share,
     scheduling_event,
@@ -20,7 +21,8 @@ from src.tasks import Task
 COLUMNS = (
     "task", "agent", "project", "kind", "status", "stage", "stage_agent", "stage_model",
     "last_tool", "last_activity_at", "cost_usd", "tokens", "waiting_on", "since",
-    "submitted_by", "title", "progress_note", "progress_at",
+    "submitted_by", "title", "progress_note", "progress_at", "in_flight_tool", "in_flight_since",
+    "background_tasks",
 )  # fmt: skip
 OBSERVED = ("submitted_by", "title", "progress_note", "progress_at")
 
@@ -62,11 +64,15 @@ async def _row(db: aiosqlite.Connection, engine: TaskEngine, task: Task) -> dict
         if found is not None:
             n, _ = found
             row["since"] = iso_or_none(await _open_started(db, task.id, n))
-            if not task.is_lifecycle and (cached := engine.activity.get(task.id, n)) is not None:
-                row.update(
-                    last_tool=cached.last_tool,
-                    last_activity_at=iso_or_none(cached.last_event_at),
-                )
+            if (live := await live_activity(engine, task, db)) is not None:
+                row["background_tasks"] = live["background_tasks"]
+                if not task.is_lifecycle:
+                    row.update(
+                        last_tool=live["last_tool"],
+                        last_activity_at=live["last_activity_at"],
+                        in_flight_tool=live["in_flight_tool"],
+                        in_flight_since=live["in_flight_since"],
+                    )
         if task.is_lifecycle and (step := await _running_step(db, task.id)) is not None:
             row.update(
                 stage=normalize_stage(step["label"]), stage_agent=step["agent_type"],

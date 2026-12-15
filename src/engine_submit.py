@@ -4,10 +4,8 @@ import asyncio
 import hashlib
 import json
 import os
-import re
 import subprocess
 import time
-import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 
-from src import engine_sweep, engine_watch
-from src.database import write_tx
+from src import engine_sweep, engine_watch, journal
+from src.config import MERGE_SUBJECT_MAX_CHARS, TASK_MERGE_STRATEGIES
+from src.database import get_db, write_tx
 from src.dedupe import find_duplicate, fingerprint
 from src.reports.textfields import normalize_submitter
 from src.runstore import render_brief
@@ -53,12 +52,6 @@ def _attribution_columns(attribution: Attribution | None) -> dict[str, str | Non
         "submitted_by": normalize_submitter(found.submitted_by),
         "title": found.title if found.title and found.title.strip() else None,
     }
-
-
-def _kebab(text: str, limit: int = 40) -> str:
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
-    return slug[:limit].strip("-") or "task"
 
 
 def _is_int(value: Any) -> bool:
@@ -114,10 +107,12 @@ async def submit(
 ) -> dict[str, Any]:
     try:
         _check_numbers(priority, max_retries)
+        attributed = _attribution_columns(attribution)
         row, context = await new_row(
-            engine, agent, description, input_context, kind_override, dedupe
-        )
-        row.update(_attribution_columns(attribution))
+            engine, agent, description, input_context, kind_override, dedupe,
+            title=attributed["title"],
+        )  # fmt: skip
+        row.update(attributed)
     except Rejected as exc:
         return {"error": str(exc), "status": "rejected"}
     row.update(priority=priority, max_retries=max_retries)
@@ -130,7 +125,10 @@ async def submit(
     verify = roles.projects.get(row["cwd"]) if lifecycle and roles is not None else None
     try:
         brief = render_brief(description, context)
-        engine.runstore.write_inputs(task_id, brief, pinned, verify_command=verify)
+        subject = context.get("merge_subject") if lifecycle else None
+        engine.runstore.write_inputs(
+            task_id, brief, pinned, verify_command=verify, merge_subject=subject
+        )
     except Exception as exc:
         engine.runstore.remove(task_id)
         error = f"could not write the task inputs: {type(exc).__name__}: {exc}"
@@ -180,6 +178,49 @@ async def _insert(engine: "TaskEngine", row: dict[str, Any], dedupe: bool) -> di
     return {"task_id": row["id"], "status": "queued", "position": ahead, "deduplicated": False}
 
 
+async def _session_to_continue(engine: "TaskEngine", earlier: Any, agent: str, cwd: str) -> str:
+    """The session of ``continue_task`` (an earlier single task): the new task's first session
+    is a fork of it (its context, a new session id). It must have ended, with the same agent
+    and project directory (sessions are stored per directory)."""
+    if not isinstance(earlier, str) or not earlier:
+        raise Rejected("continue_task must be a task id")
+    row = await engine._fetch(get_db(), earlier)
+    if row is None:
+        raise Rejected(f"continue_task {earlier} not found")
+    task = Task.from_row(row)
+    if task.kind != KIND_SINGLE:
+        raise Rejected("continue_task must name a single task")
+    if task.status not in TERMINAL:
+        raise Rejected(f"continue_task {earlier} has not ended (status {task.status})")
+    if task.agent != agent:
+        raise Rejected(f"continue_task {earlier} ran agent {task.agent}, not {agent}")
+    if task.cwd != cwd:
+        raise Rejected(f"continue_task {earlier} ran in another project directory")
+    if not task.session_id:
+        raise Rejected(f"continue_task {earlier} has no session to continue")
+    transcript = engine.settings.claude_home / "projects" / journal.slug(cwd)
+    if not (transcript / f"{task.session_id}.jsonl").is_file():  # Claude Code cleaned it up
+        raise Rejected(f"continue_task {earlier}: its session is no longer available")
+    return task.session_id
+
+
+def _check_merge_options(context: dict[str, Any]) -> None:
+    """``merge_strategy`` (one of TASK_MERGE_STRATEGIES) and ``merge_subject`` (the merge
+    commit message, used verbatim: a non-empty first line, at most MERGE_SUBJECT_MAX_CHARS)."""
+    strategy = context.get("merge_strategy")
+    if strategy is not None and strategy not in TASK_MERGE_STRATEGIES:
+        raise Rejected(
+            f"merge_strategy must be one of {', '.join(TASK_MERGE_STRATEGIES)} (got {strategy!r})"
+        )
+    subject = context.get("merge_subject")
+    if subject is None:
+        return
+    if not isinstance(subject, str) or not subject.split("\n", 1)[0].strip():
+        raise Rejected("merge_subject must be a string with a non-empty first line")
+    if len(subject) > MERGE_SUBJECT_MAX_CHARS:
+        raise Rejected(f"merge_subject is longer than {MERGE_SUBJECT_MAX_CHARS} characters")
+
+
 async def new_row(
     engine: "TaskEngine",
     agent: str,
@@ -187,6 +228,7 @@ async def new_row(
     ctx: Any,
     kind_override: str | None,
     dedupe: bool,
+    title: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate the request and build the ``tasks`` row (git runs here, outside any tx)."""
     if not isinstance(description, str) or not description.strip():
@@ -218,14 +260,20 @@ async def new_row(
     task_id = str(uuid.uuid4())
     branch = worktree = None
     if kind == KIND_LIFECYCLE:
+        _check_merge_options(context)
         if base is None:
             raise Rejected(f"project_dir {cwd} is not a git repository on a branch")
-        template = roles.branch_template if roles is not None else ""
-        branch = template.format(slug=_kebab(description), id8=task_id[:8])
+        # Named after the title (the given one, else the description's first line): a branch
+        # shows nothing a task's title does not.
+        branch = roles.branch_name(title or description, task_id) if roles is not None else ""
         cwd_hash = hashlib.sha1(cwd.encode()).hexdigest()[:8]
         worktree = str(engine.settings.worktrees_dir / cwd_hash / task_id[:8])
     now = time.time()
-    args = {"task_id": task_id, "run_dir": str(engine.runstore.task_dir(task_id))}
+    args: dict[str, Any] = {"task_id": task_id, "run_dir": str(engine.runstore.task_dir(task_id))}
+    if (earlier := context.get("continue_task")) is not None:
+        if kind == KIND_LIFECYCLE:
+            raise Rejected("continue_task is for single tasks only")
+        args["fork_session"] = await _session_to_continue(engine, earlier, slug, cwd)
     row = {
         "id": task_id,
         "agent": slug,

@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 
-from src import engine_watch, procs
+from src import engine_watch, journal, procs
 from src.database import write_tx
 from src.engine import Attempt, _next_mode
+from src.logpager import iso
 from src.mcp_server import RETURN_KEYS, ToolProvider
 from src.runstore import RunStore
 from src.serverlog import LOGGER_NAME
-from src.stream import PermissionDenied, Result
+from src.stream import BackgroundTask, BackgroundTasks, ParentToolUse, PermissionDenied, Result
 from tests.helpers import (
     TIMEOUT_S,
     Env,
@@ -1114,6 +1115,45 @@ async def test_status_cost_partial_without_result_yet(env: Env) -> None:
     assert {"cost_partial", "tokens_used"} <= RETURN_KEYS["check_task_status"]
 
 
+async def test_status_running_is_never_cost_complete_and_shows_live(env: Env) -> None:
+    """A running task's spend is not final: cost_complete stays false until the attempt ends.
+    ``live`` carries the in-flight parent call and the background tasks the session waits on."""
+    task_id = (await submit(env))["task_id"]
+    async with write_tx() as db:
+        await db.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+        await db.execute(
+            "INSERT INTO attempts (task_id, n, started_at) VALUES (?, 1, 1.0)", (task_id,)
+        )
+    st = await env.engine.status(task_id)
+    assert (st["cost_partial"], st["cost_complete"], st["live"]) == (True, False, None)
+    listed = await env.engine.list(None, None, 20, None)
+    assert listed["tasks"][0]["cost_complete"] is False
+    bg = BackgroundTask("Run the suite", "local_bash", 100.0)
+    env.engine.activity.update(
+        task_id, 1, [ParentToolUse("u1", "Bash"), BackgroundTasks([bg])], 200.0
+    )
+    live = (await env.engine.status(task_id))["live"]
+    assert live == {
+        "last_activity_at": iso(200.0), "last_tool": "Bash", "in_flight_tool": "Bash",
+        "in_flight_since": iso(200.0),
+        "background_tasks": [
+            {"description": "Run the suite", "type": "local_bash", "started_at": iso(100.0)}
+        ],
+    }  # fmt: skip
+    assert {"live", "live.background_tasks", "kind", "agent", "branch"} <= RETURN_KEYS[
+        "check_task_status"
+    ]
+    async with write_tx() as db:
+        await db.execute(
+            "UPDATE attempts SET ended_at = 2.0, cost_usd = 0.1, tokens = 9 WHERE task_id = ?",
+            (task_id,),
+        )
+        await db.execute("UPDATE tasks SET status = 'completed' WHERE id = ?", (task_id,))
+    st = await env.engine.status(task_id)
+    assert (st["cost_partial"], st["cost_complete"], st["live"]) == (False, True, None)
+    assert (st["kind"], st["agent"], st["branch"]) == ("single", "implementer", None)
+
+
 async def test_status_orphan_open_attempt_is_not_partial(env: Env) -> None:
     task_id = (await submit(env))["task_id"]  # queued, not running
     stream_path = env.engine.runstore.attempt_paths(task_id, 1)[0]
@@ -1335,3 +1375,64 @@ async def test_status_interim_result_of_resumed_attempt_counted_once(env: Env) -
     st = await env.engine.status(task_id)
     assert st["cost_usd"] == pytest.approx(0.5) and st["tokens_used"] == 800
     assert st["cost_partial"] is True
+
+
+async def test_continue_task_forks_the_earlier_session(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A follow-up names the earlier task: its first session is a fork of that task's session
+    (the earlier context, a new session id of its own)."""
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    await env.engine.start()
+    first = (await submit(env, "Consult on the approach"))["task_id"]
+    assert (await wait_status(env.engine, first, "completed", "failed"))["status"] == "completed"
+    earlier = await task_row(first)
+    assert earlier.session_id and earlier.cwd
+    transcript = (
+        env.settings.claude_home / "projects" / journal.slug(earlier.cwd)
+        / f"{earlier.session_id}.jsonl"
+    )  # fmt: skip
+    saved = transcript.read_bytes()
+    transcript.unlink()  # Claude Code cleaned the session up
+    gone = await submit(env, "Follow up", input_context={"continue_task": first})
+    assert "no longer available" in gone["error"]
+    transcript.write_bytes(saved)
+    follow = await submit(env, "Follow up", input_context={"continue_task": first})
+    assert "task_id" in follow, follow
+    st = await wait_status(env.engine, follow["task_id"], "completed", "failed")
+    assert st["status"] == "completed", st
+    task = await task_row(follow["task_id"])
+    assert task.session_id and task.session_id != earlier.session_id
+    argv = [e["argv"] for e in stub_log(env.log) if "argv" in e][-1]
+    i = argv.index("--resume")
+    assert argv[i : i + 5] == [
+        "--resume", earlier.session_id, "--fork-session", "--session-id", task.session_id
+    ]  # fmt: skip
+
+
+async def test_continue_task_rejections(env: Env) -> None:
+    async def error(context: dict[str, Any], agent: str = "implementer") -> str:
+        result = await submit(env, "Follow up", agent=agent, input_context=context)
+        assert result["status"] == "rejected", result
+        return str(result["error"])
+
+    assert "not found" in await error({"continue_task": "no-such-task"})
+    assert "must be a task id" in await error({"continue_task": 5})
+    queued = (await submit(env, "Still queued"))["task_id"]
+    assert "has not ended" in await error({"continue_task": queued})
+    async with write_tx() as db:
+        await db.execute(
+            "UPDATE tasks SET status = 'completed', session_id = NULL WHERE id = ?", (queued,)
+        )
+    assert "no session" in await error({"continue_task": queued})
+    async with write_tx() as db:
+        await db.execute("UPDATE tasks SET session_id = 's-1' WHERE id = ?", (queued,))
+    assert "ran agent implementer" in await error({"continue_task": queued}, agent="reviewer")
+    assert "single tasks only" in await error({"continue_task": queued}, agent="team-leader")
+    other = env.repo.parent / "other-project"
+    other.mkdir()
+    context = {"continue_task": queued, "project_dir": str(other)}
+    assert "another project directory" in await error(context)
+    async with write_tx() as db:
+        await db.execute("UPDATE tasks SET kind = 'lifecycle' WHERE id = ?", (queued,))
+    assert "must name a single task" in await error({"continue_task": queued})

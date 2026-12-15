@@ -22,7 +22,7 @@ from src import debug, engine_lifecycle, journal, logpager, rest_api, runlocator
 from src.auth import Access
 from src.config import Settings
 from src.database import write_tx
-from src.logpager import Cursor, Source, decode_cursor, load_key, read_page
+from src.logpager import Cursor, Source, decode_cursor, load_key, read_page, read_tail
 from src.main import create_app
 from src.mcp_server import ToolProvider
 from src.redact import REDACTED, Redactor
@@ -277,6 +277,40 @@ async def test_logs_full_cap_and_next_cursor(env: Env) -> None:
     assert size <= 5000 and len(page["entries"]) == 25
     page = await debug.task_logs(env.engine, task_id, "stderr-1", full=True, limit=3)
     assert len(page["entries"]) == 3 and page["next_cursor"]
+
+
+async def test_logs_tail_serves_the_newest_entries_then_follows(env: Env) -> None:
+    """A long log's first page is its oldest; tail serves the newest within one page's caps,
+    done reflects the finished task, and its cursor follows only what is written later."""
+    task_id = await finished_single(env)
+    env.settings.log_page_chars = 1000
+    _, stderr = env.engine.runstore.attempt_paths(task_id, 1)
+    lines = [f"{i:03d} " + "x" * 96 for i in range(100)]  # 100 chars each: 10 per page
+    stderr.write_text("\n".join(lines) + "\n")
+    first = await debug.task_logs(env.engine, task_id, "stderr-1")
+    assert [e["line"] for e in first["entries"]] == lines[:10]
+    tail = await debug.task_logs(env.engine, task_id, "stderr-1", tail=True)
+    assert [e["line"] for e in tail["entries"]] == lines[-10:]
+    assert tail["done"] is True
+    few = await debug.task_logs(env.engine, task_id, "stderr-1", limit=3, tail=True)
+    assert [e["line"] for e in few["entries"]] == lines[-3:]
+    with stderr.open("a") as fh:
+        fh.write("later line\n")
+    after = await debug.task_logs(env.engine, task_id, "stderr-1", cursor=tail["next_cursor"])
+    assert [e["line"] for e in after["entries"]] == ["later line"]
+    refused = await debug.task_logs(
+        env.engine, task_id, "stderr-1", cursor=tail["next_cursor"], tail=True
+    )
+    assert "tail takes no cursor" in refused["error"]
+
+
+def test_tail_keeps_one_oversized_entry(tmp_path: Path) -> None:
+    path = tmp_path / "s.log"
+    path.write_text("short\n" + "y" * 5000 + "\n")
+    source = Source("s", lambda: path.open("rb"), final=True)
+    page = read_tail([source], Cursor(), Redactor(), cap=1000, limit=10, full=False)
+    assert len(page.entries) == 1 and len(page.entries[0]["line"]) <= 1000
+    assert page.exhausted
 
 
 async def test_logs_redacted_incl_escaped(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

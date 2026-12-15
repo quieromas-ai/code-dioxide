@@ -36,6 +36,7 @@ from src.journal import (
     cached_label,
     find_run_id,
     last_activity,
+    progress_entry,
     read_progress,
     read_return,
     read_run,
@@ -674,3 +675,26 @@ def test_bash_commands_of_the_review_fixture_keep_failed_commands() -> None:
     found = bash_commands(calls)
     assert len(found) == 4 and all(c.has_result for c in found)
     assert "show dioxide/feature-t1:src/gone.py" in found[3].command  # the is_error call
+
+
+def test_progress_entry_is_the_steps_own_agents() -> None:
+    """A restarted label has an entry per agent: the step's own wins, else the first."""
+    from_a = {"label": "qa-r1", "agentId": "a", "cached": False}  # an earlier real run
+    from_b = {"label": "qa-r1", "agentId": "b", "cached": False}
+    step = JournalStep("k", "qa-r1", "QA", "completed", None, 2, "b")
+    assert progress_entry(step, [from_a, from_b]) is from_b
+    assert cached_label(0, step, [from_a, from_b]) is False
+    nobody = JournalStep("k", "qa-r1", "QA", "completed", None, 2, None)
+    assert progress_entry(nobody, [from_a, from_b]) is from_a
+    assert progress_entry(step, []) is None
+    # a rerun still running (no entry of its own yet) never takes the earlier run's entry
+    rerun = JournalStep("k", "qa-r1", "QA", "running", None, 3, "c")
+    assert progress_entry(rerun, [from_a, from_b]) is None
+    legacy = {"label": "qa-r1", "cached": False}  # an entry without an agent id
+    assert progress_entry(rerun, [from_a, legacy]) is legacy
+    replayed = {"label": "qa-r1", "agentId": "a", "cached": True}  # a cached replay's entry
+    assert progress_entry(rerun, [replayed]) is None  # a running step is never a replay
+    assert cached_label(0, rerun, [replayed]) is False
+    done = JournalStep("k", "qa-r1", "QA", "completed", None, 1, "c")
+    assert progress_entry(done, [replayed]) is replayed
+    assert cached_label(0, done, [replayed]) is True

@@ -12,8 +12,11 @@ from src import journal, procs
 from src.classify import Outcome, classify
 from src.launcher import CALL_SUFFIX, call_matches
 from src.stream import (
+    BackgroundTask,
+    BackgroundTasks,
     Ev,
     Init,
+    ParentToolResult,
     ParentToolUse,
     PermissionDenied,
     RateLimit,
@@ -610,3 +613,39 @@ def test_result_session_tokens_none_without_model_usage(
 def test_result_session_tokens_ignores_non_integer_fields(tmp_path: Path) -> None:
     model_usage = {"m": {"inputTokens": "5", "outputTokens": True, "cacheReadInputTokens": 9}}
     assert _result_with(tmp_path, modelUsage=model_usage).session_tokens == 9
+
+
+def test_background_wait_after_end_turn(tmp_path: Path) -> None:
+    """Shapes as Claude Code writes them: the parent starts a background shell, ends its turn
+    (an interim result) and stays alive and silent until the background task completes."""
+
+    def system(subtype: str, **fields: Any) -> str:
+        return json.dumps({"type": "system", "subtype": subtype, **fields}) + "\n"
+
+    started = {"task_id": "b1", "task_type": "local_bash", "description": "Run the suite"}
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        tool_use("toolu_bash", "Bash", {"command": "make suite", "run_in_background": True})
+        + system("background_tasks_changed", tasks=[started | {"start_time": 1797317832400}])
+        + system("task_started", task_id="b1", is_backgrounded=True, description="Run the suite")
+        + json.dumps({
+            "type": "user",
+            "parent_tool_use_id": None,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_bash"}]},
+        }) + "\n"
+        + json.dumps({
+            "type": "user",
+            "parent_tool_use_id": "toolu_agent",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_sub"}]},
+        }) + "\n"
+        + json.dumps({"type": "result", "subtype": "success", "stop_reason": "end_turn"}) + "\n"
+        + system("task_updated", task_id="b1", patch={"status": "completed"})
+        + system("background_tasks_changed", tasks=[])
+    )  # fmt: skip
+    events = [e for e in StreamWatcher(path).poll() if not isinstance(e, Result)]
+    assert events == [
+        ParentToolUse(tool_use_id="toolu_bash", name="Bash"),
+        BackgroundTasks([BackgroundTask("Run the suite", "local_bash", 1797317832.4)]),
+        ParentToolResult("toolu_bash"),
+        BackgroundTasks([]),
+    ]

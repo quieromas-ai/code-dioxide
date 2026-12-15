@@ -88,7 +88,8 @@ const CHECKS = {
     type: "object",
     properties: {
       command: { type: "string" },
-      result: { enum: ["pass", "fail"] },
+      // not_run: the check never executed (no device, a missing tool): neither pass nor fail.
+      result: { enum: ["pass", "fail", "not_run"] },
       source: { enum: ["executed", "cached", "reused", "not_verified"] },
       evidence_path: { type: "string" },
       tests_executed: { type: "integer", minimum: 0 },
@@ -191,13 +192,17 @@ const INPUTS = `${A.run_dir}/inputs`;
 const BRIEF = `${INPUTS}/brief.md`;
 const PINNED_PLAN = `${INPUTS}/plan.json`;
 const STAGE_SCRIPTS = `${A.run_dir}/script/stage`;
-const SUBJECT_FILE = `${A.run_dir}/out/merge-subject.txt`; // out/ is the run's only writable dir
+// The caller's message (input_context.merge_subject, a read-only input) when given, used verbatim;
+// otherwise the merge stage writes one under out/, the run's only writable dir.
+const GIVEN_SUBJECT = A.merge_subject_file || null;
+const SUBJECT_FILE = GIVEN_SUBJECT || `${A.run_dir}/out/merge-subject.txt`;
 const EVIDENCE = `${A.run_dir}/out/evidence`;
 // Only for a project declared in the dioxide home's projects.yaml: the read-only file holding its
 // verify command. Absent (undeclared, or args frozen before it existed): no verify stage at all.
 const VERIFY_COMMAND = A.verify_command || null;
 const ANSWERS = A.answers || [];
 
+let lastQaLabel = null; // the label of the QA stage that ran last (merge_strategy none's stage)
 let epoch = 0; // k of the last consumed answer; labels after it carry "@a{k}"
 let nextAnswer = 0; // index into ANSWERS; answers are consumed strictly in order
 const guidance = []; // human guidance from interpret stages, in the order it was given
@@ -465,7 +470,8 @@ const CLAIMS =
   "of tests the command ran. Fill tests_executed when the runner prints a count. A test run " +
   "that executed zero tests is not a pass (for example a runner that reports no tests ran). " +
   "Fix the invocation and re-run, or record the check as not_verified. Not re-running tests " +
-  "is acceptable when you say so.";
+  "is acceptable when you say so. A check you could not run at all (no device or simulator, a " +
+  "missing tool) has result not_run and source not_verified, never fail; say why in evidence.";
 
 function reviewPrompt(plan, verifyNote = "") {
   return prompt(
@@ -518,9 +524,10 @@ function deployPrompt(plan) {
   );
 }
 
-function mergePrompt(approvedHead) {
-  const cmd = command(
-    "merge.sh",
+// `blocked`: the reason of the previous merge attempt's needs_human (null on the first), so a
+// rewritten subject does not repeat a refused one.
+function mergePrompt(approvedHead, blocked) {
+  const params = [
     A.repo,
     A.base_branch,
     A.branch,
@@ -529,11 +536,28 @@ function mergePrompt(approvedHead) {
     A.merge_strategy,
     A.task_id,
     SUBJECT_FILE,
-  );
+  ];
+  const cmd = command("merge.sh", ...params, ...(GIVEN_SUBJECT ? ["given"] : []));
+  if (GIVEN_SUBJECT) {
+    return prompt(
+      "Stage: merge. The commit message is given (read-only); do not write one. Run exactly " +
+        "this command:\n" +
+        cmd +
+        "\n" +
+        SCRIPT_RESULT,
+    );
+  }
+  const range = sh(`${A.base_branch}..${A.branch}`);
   return prompt(
-    `Stage: merge. First write a one-line commit subject for this change to ${SUBJECT_FILE}, ` +
-      `following the repository's own commit conventions (see its docs and \`git -C ` +
-      `${sh(A.repo)} log\`). Then run exactly this command:\n` +
+    `Stage: merge. First write a one-line commit subject for this change to ${SUBJECT_FILE}. ` +
+      `Describe only this task's change: the brief in ${BRIEF} (if it states the merge commit ` +
+      "subject or what it must name, follow it exactly) and the branch's own commits " +
+      `(\`git -C ${sh(A.worktree)} log ${range}\`). Follow the repository's commit conventions ` +
+      `as \`git -C ${sh(A.repo)} log ${sh(A.base_branch)}\` shows them; never read the log of ` +
+      "the repository's checked-out branch (it may be unrelated work) and never copy an " +
+      "existing commit's subject. " +
+      (blocked ? `The previous merge attempt was refused: ${blocked}\nRewrite the subject. ` : "") +
+      "Then run exactly this command:\n" +
       cmd +
       "\n" +
       SCRIPT_RESULT,
@@ -807,6 +831,7 @@ function qaLoop(plan) {
       // The prompt names the epoch-free label, so a re-run's prompt stays unchanged.
       const base = `qa-r${n}`;
       const qa = await stage(base, ROLES.qa, "QA", QA_SCHEMA, () => qaPrompt(plan, base, note));
+      lastQaLabel = label(base);
       return { passed: qa.gate === "green", items: qa.failures, head: qa.head_sha };
     },
     fixKind: (items) => fixPrompt("QA", plan, items),
@@ -847,6 +872,13 @@ async function lifecycle() {
         halt("stage_failed", label("deploy"), { error: "deploy reported deployed=false" });
       }
     }
+    if (A.merge_strategy === "none") {
+      // The caller merges: the base branch is never touched, no merge stage runs.
+      outcome.merged = false;
+      outcome.approved_head = qa.head;
+      requireAnswersConsumed(lastQaLabel, "the completed run");
+      return { status: "completed", stage: lastQaLabel, result: { ...outcome } };
+    }
     const done = await mergeLoop(plan, qa.head);
     if (done !== null) return done;
   }
@@ -857,9 +889,10 @@ async function lifecycle() {
 // re-plans (null); abort cancels.
 async function mergeLoop(plan, approvedHead) {
   let head = approvedHead;
+  let blocked = null;
   for (;;) {
     const mergeLabel = label("merge");
-    const buildPrompt = () => mergePrompt(head);
+    const buildPrompt = () => mergePrompt(head, blocked);
     const merged = await stage("merge", SCRIPT_AGENT, "Merge", MERGE_SCHEMA, buildPrompt, {
       asks: false,
       model: SCRIPT_MODEL,
@@ -876,6 +909,7 @@ async function mergeLoop(plan, approvedHead) {
         `Merging ${A.branch} into ${A.base_branch} is blocked: ` +
         merged.reason +
         "\nContinue (re-run QA on the branch, then merge again), amend the plan, or abort?";
+      blocked = merged.reason;
       const decision = await gate("merge", "Merge", "merge_blocked", question);
       if (decision.action === "amend") return null;
       // Deliberately no deploy before the second merge: the new QA pass qualifies the new head.

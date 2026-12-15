@@ -104,3 +104,25 @@ async def test_activity_rebuilt_on_reattach(env: Env, monkeypatch: pytest.Monkey
     finally:
         release.touch()
     await wait_status(env.engine, task_id, "completed", "failed", "queued", "needs_human")
+
+
+def test_book_tracks_in_flight_calls_and_background_tasks() -> None:
+    """Parent calls are in flight until their own result (several per turn: the oldest is the
+    one to show); the background list is replaced whole by each ``background_tasks_changed``
+    (an end_turn does not clear it: the session waits)."""
+    book = ActivityBook()
+    bg = stream.BackgroundTask("Run the full suite", "local_bash", 100.0)
+    book.update("t", 1, [ParentToolUse("u1", "Bash"), stream.BackgroundTasks([bg])], 5.0)
+    book.update("t", 1, [ParentToolUse("u2", "Read")], 6.0)
+    entry = book.get("t", 1)
+    assert entry is not None
+    oldest = entry.oldest_in_flight()
+    assert oldest is not None and (oldest.name, oldest.since) == ("Bash", 5.0)
+    book.update("t", 1, [stream.ParentToolResult("u2"), stream.ParentToolResult("other")], 7.0)
+    oldest = entry.oldest_in_flight()
+    assert oldest is not None and oldest.name == "Bash"  # the long call is still running
+    book.update("t", 1, [stream.ParentToolResult("u1"), result(1.0)], 8.0)
+    assert entry.oldest_in_flight() is None
+    assert entry.background == (bg,)
+    book.update("t", 1, [stream.BackgroundTasks([])], 9.0)
+    assert entry.background == ()

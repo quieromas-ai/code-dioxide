@@ -539,6 +539,7 @@ async def test_zero_tests_is_listed_for_a_cached_claim(reports: Env, tmp_path: P
         pytest.param({"result": "fail"}, id="fail_with_zero"),
         pytest.param({"source": "reused", "evidence_path": "/x/verify.log"}, id="reused"),
         pytest.param({"source": "not_verified"}, id="not_verified"),
+        pytest.param({"result": "not_run", "source": "not_verified"}, id="not_run"),
         pytest.param({"tests_executed": False}, id="bool_is_not_a_count"),
     ],
 )
@@ -591,3 +592,25 @@ async def test_claims_leak_nothing_but_the_claimed_command(reports: Env, tmp_pat
         response = await client.get(f"/api/v1/tasks/r1/stages/{REVIEW}/result")
     assert "SECRET" not in response.text
     assert response.json()["claims_unverified"][0]["command"] == CLAIM["command"]
+
+
+async def test_stage_result_preview_of_a_restarted_label_is_its_own_runs(reports: Env) -> None:
+    """A label that ran twice has a progress entry per agent: the preview is the latest run's
+    (the step's own agent), not the first entry's."""
+    run_dir = await plant_lifecycle(reports)
+    (run_dir / "run.json").write_text(json.dumps({"workflowProgress": [
+        {"type": "workflow_agent", "label": "implement@a1", "agentId": "a1",
+         "resultPreview": "first run…"},
+        {"type": "workflow_agent", "label": "implement@a1", "agentId": "a2",
+         "resultPreview": "second run…"},
+    ]}))  # fmt: skip
+    jsonl(run_dir / "journal.jsonl", [
+        {"type": "started", "key": "k1", "label": "implement@a1", "agentId": "a1",
+         "phase": "Implement"},
+        {"type": "started", "key": "k1", "label": "implement@a1", "agentId": "a2",
+         "phase": "Implement"},
+        {"type": "result", "key": "k1", "agentId": "a2", "result": {"ok": True}},
+    ])  # fmt: skip
+    async with client_as(reports, Access.content) as client:
+        result = (await client.get("/api/v1/tasks/w1/stages/implement@a1/result")).json()
+    assert result["result_preview"] == "second run…"

@@ -15,6 +15,18 @@ All notable changes to code-dioxide. The format follows
   `progress_at` and `error_summary`; `/activity` rows add the first four; `/tasks/{id}/attempts`
   rows add `detail_summary`; the `submitted` event carries `submitted_by`; `/tasks` and
   `/activity` take a `submitted_by` filter (comma list, `none` for unrecorded).
+- Lifecycle `input_context.merge_strategy` (`squash`, `pr` or `none`) overrides the setting per
+  task; `none` skips the merge stage and never moves the base branch (result: `merged: false`,
+  `approved_head`). `input_context.merge_subject` gives the merge commit message, used verbatim.
+- `check_task_status` and reporting `/tasks/{id}` add `kind`, `agent`, `branch` and `live` (last
+  activity, the parent tool call in flight, the session's running background tasks); `/activity`
+  rows add `in_flight_tool`, `in_flight_since` and `background_tasks`. A session that ended its turn
+  while a background task runs is waiting, not stuck: `live.background_tasks` says on what.
+- Single tasks take `input_context.continue_task` (an ended single task of the same agent and
+  project): the new task starts as a fork of that task's session (`claude --resume <earlier>
+  --fork-session --session-id <new>`), so a follow-up consult keeps the earlier context.
+- `get_task_logs` / `GET /api/v1/tasks/{id}/logs` take `tail`: the newest entries of the log
+  (pages otherwise run oldest first, so a long log's first page showed only its start).
 
 ### Changed
 
@@ -22,6 +34,30 @@ All notable changes to code-dioxide. The format follows
   `error_summary`, `detail_summary`), each redacted and capped; before, it saw no free text. A task's
   title defaults to the first line of its description, so that line is visible to holders of
   `DIOXIDE_REPORTS_TOKEN`.
+
+### Fixed
+
+- `cost_complete` is false while a task runs (`check_task_status`, `/tasks`): the running
+  attempt's spend is not final.
+- `progress_note` cap 160 → 500 characters (still the first line, redacted): a status line such
+  as a pre-flight summary was cut mid-word with no way to read the rest.
+- Review and QA `checks[].result` accepts `not_run` (a check that never executed, e.g. no
+  device), and the stages are told to use it with `source: not_verified`; before, an unrun check
+  could only be recorded as `fail`.
+- Running lifecycle stages had no `tool_calls`, `last_tool`, `stage_tokens`, `duration_s` or
+  `last_progress_at` (the workflow reports them only at the end): they are now read from the
+  stage's live transcript while it runs (`/tasks/{id}/stages`, `/activity`).
+- Lifecycle branch names are built from the task's title (the `title` given at submit, else the
+  description's first line), so a branch carries nothing more of the description.
+- Merge stage subject: the prompt no longer points at the log of the repo's checked-out branch
+  (it may be unrelated work, whose top subject was copied); it names the brief, the branch's own
+  commits and the base branch's log. `merge.sh` refuses (needs_human) a subject equal to one of
+  the last 50 commits of the base or of the checked-out HEAD that is not one of the branch's own
+  (not for a caller-given subject); a rewrite after such a refusal is told the reason. The merge
+  prompt changed, so a run resumed across the upgrade re-runs a finished merge stage (squash
+  finds its note and returns the same commit; pr reuses the open pull request). The review and
+  QA prompts and the `checks` schema changed too (`not_run`), so their finished stages re-run as
+  well on such a resume.
 
 ## 0.2.1 - 2026-11-29
 

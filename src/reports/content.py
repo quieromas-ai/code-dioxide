@@ -189,7 +189,12 @@ async def stage_result(
             return None
         pruned = debug.pruned(engine, view)
         step = next((s for s in run.steps() if s.label == label), None)
-        entry = next((p for p in run.progress() if p["label"] == label), None)
+        progress = run.progress()
+        entry = (
+            journal.progress_entry(step, progress)
+            if step is not None
+            else next((p for p in progress if p["label"] == label), None)
+        )
         preview = entry.get("resultPreview") if entry is not None else None
         result = step.result if step is not None else None
         return {

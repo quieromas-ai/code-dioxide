@@ -27,7 +27,15 @@
   - `pr`: pushes the task branch to `origin` (or the first remote), then reuses the open pull
     request for that branch or creates one with `gh pr create`. No remote, no `gh`, or a failed
     push or create asks a human. There is no merge note: if the pull request is merged or closed
-    between two retries, the retry creates a second pull request.
+    between two retries, the retry creates a second pull request, unless the merged commit is
+    already among the last 50 commits of the local base or the checked-out HEAD (then the
+    subject check below asks a human).
+  - Both strategies refuse (ask a human) a stage-written subject equal to that of one of the
+    last 50 commits of the base or of the repo's checked-out HEAD that is not one of the
+    branch's own commits: it was copied from another change. A caller-given
+    `input_context.merge_subject` is used as is.
+  - A task with `input_context.merge_strategy: none` runs no merge stage: the base branch is
+    never moved.
 - **One engine per home**, enforced by a file lock on `<home>/data/.lock`.
 - **The parent session is restricted.** Its first Workflow call must match the expected call
   exactly, and any other parent-level tool call or a second Workflow call kills the attempt.

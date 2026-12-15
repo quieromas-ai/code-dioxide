@@ -1,5 +1,7 @@
 import dataclasses
 import logging
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,15 @@ _KNOWN_KEYS = {
 }
 
 
+def branch_slug(text: str, limit: int = 40) -> str:
+    """The kebab-case slug of ``text``'s first line (the task's title by default): a branch name
+    carries nothing of the description beyond it."""
+    first = text.split("\n", 1)[0]
+    ascii_text = unicodedata.normalize("NFKD", first).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
+    return slug[:limit].strip("-") or "task"
+
+
 @dataclass(frozen=True)
 class Roles:
     planner: str
@@ -36,6 +47,9 @@ class Roles:
     known_agents: frozenset[str] = frozenset()
     # projects.yaml: resolved project path -> verify command (src/projects.py)
     projects: dict[str, str] = field(default_factory=dict)
+
+    def branch_name(self, description: str, task_id: str) -> str:
+        return self.branch_template.format(slug=branch_slug(description), id8=task_id[:8])
 
     def resolve(self, name: str) -> str:
         """Alias -> agent slug; an agent slug resolves to itself; anything else is a KeyError."""

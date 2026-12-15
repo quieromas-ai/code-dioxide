@@ -7,7 +7,7 @@ human-written content (brief, pinned plan, answers) lives in read-only files und
 
 from typing import Any
 
-from src.config import Settings
+from src.config import TASK_MERGE_STRATEGIES, Settings
 from src.roles import Roles
 from src.tasks import Task
 
@@ -53,7 +53,7 @@ def build_lifecycle_args(
             "deployer": roles.deployer,
         },
         "limits": {"review_rounds": settings.review_rounds, "qa_rounds": settings.qa_rounds},
-        "merge_strategy": settings.merge_strategy,
+        "merge_strategy": _merge_strategy(context, settings),
         "plan_gate": context.get("plan_gate") is True,
         "plan_pinned": context.get("approved_plan") is not None,
         "answers": [],
@@ -64,4 +64,14 @@ def build_lifecycle_args(
         args["plan_amend_model"] = settings.plan_amend_model
     if verify_command is not None:
         args["verify_command"] = verify_command
+    subject_file = task.run_dir / "inputs" / "merge-subject.txt"
+    if isinstance(context.get("merge_subject"), str) and subject_file.is_file():
+        args["merge_subject_file"] = str(subject_file)
     return args
+
+
+def _merge_strategy(context: dict[str, Any], settings: Settings) -> str:
+    """The task's own strategy when valid (submit validates it; a task queued by an older
+    version was not), else the setting."""
+    given = context.get("merge_strategy")
+    return given if given in TASK_MERGE_STRATEGIES else settings.merge_strategy
