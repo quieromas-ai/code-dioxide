@@ -32,7 +32,9 @@ All tests must pass before submitting a PR:
 ```
 
 `pytest -m live` runs the live tests against a real Claude Code binary; they spend on your
-account. `tests/test_publish_gate.py` scans tracked files for secrets and user paths; set
+account. CI also runs [gitleaks](https://github.com/gitleaks/gitleaks) over the whole history
+(locally: `gitleaks git . --redact`); a fake credential a test needs goes in `.gitleaksignore`.
+`tests/test_publish_gate.py` scans tracked files for secrets and user paths; set
 `DIOXIDE_DENYLIST` (comma-separated words) to also fail on private terms.
 
 ## Static Analysis
