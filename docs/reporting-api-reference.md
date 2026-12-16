@@ -66,10 +66,12 @@ content also `description`
 `kill_reason`, `recovery` (`recovery.resumes` is the recovery budget used: transient resumes
 and fresh restarts, never answers), `attempts_by_mode` (`first`, `resume`, `fresh`: claimed
 attempts, answer resumes included), `uncounted_attempts`, `cost_complete`, `output`
-(`tokens_used`, `cost_usd`), `submitted_by`, `title`, `progress_note`, `progress_at`,
+(`tokens_used`, `cost_usd`; a lifecycle with a return adds `result`: `status`, `stage` and,
+of its result, `branch` (same rule as the task's), `gate`, `review`, `merge_sha`, `merged`,
+`approved_head`), `submitted_by`, `title`, `progress_note`, `progress_at`,
 `error_summary`, `kind`, `agent`, `branch` (only when it is the branch template over the title
-text, the `title` given at submit else the description's first line, and the title's shaping
-left that line as is, else null; admin and content: always
+as shown, the `title` given at submit else the description's first line, shaped and capped,
+without the closing `…` of a cut title; else null; admin and content: always
 the branch, plus `branch_from_title`), `live`. `cost_complete` is false while the task runs (its
 running attempt's spend is not final). `live` (null unless running and the stream has been read):
 `last_activity_at`, `last_tool`, `in_flight_tool` and `in_flight_since` (a parent tool call
@@ -88,7 +90,7 @@ as `~`, and capped with a closing `…`:
 | Field | Source | Cap |
 |---|---|---|
 | `title` | the `title` given at submit, else the first line of the description; null when both are empty | 80 |
-| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 500 |
+| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Once the attempt ends it is the outcome: for a lifecycle that completes, waits on a person or fails, a line built from its return (where it stopped, the ask's kind, gate, review, how it merged); for a completed single task, the last line with content of its final reply. Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 500 |
 | `error_summary` | the task's error, only while `status` is `failed` or `cancelled`, else null. An error holding a Python traceback gives its last line (the exception) | 200 |
 | `detail_summary` (attempt rows) | the attempt's detail, only when `outcome` is set and not `success`, else null; null too when the detail is JSON | 160 |
 | `live.background_tasks[].description` (`/tasks/{id}`, `/activity`) | the description the session gave a background task (a Bash `description`, say): model-written | 160 |
@@ -142,7 +144,7 @@ the `data` fields kept outside admin scope:
 | `attempt_started` | `n`, `mode`, `corrective`, `cause` (`answer`, `transient`, `corrective`, `stage_failed`, `rate_limited`, `rate_limited_fallback`, `fresh`; null on a first launch) |
 | `spawned`, `auth_failed` | `n` |
 | `attempt_finished` | `n`, `outcome`, `status`, `cost_usd`, `tokens` (the attempt's share) |
-| `stage_started` | `label`, `agent_type`, `model`, `started_at` (epoch s): a new stage or a restart; never for a replay from cache. `agent_type` / `model` come from the stage's progress entry, else from its spawn-time meta (`agent-<id>.meta.json`); a script stage (setup, merge, interpret, verify) has `agent_type` `workflow-subagent` here only: `stage_agent` on `/stages`, the `stage_agent` group-bys and `/agents` stay null / absent for it. Both are null when neither source is readable (and in events stored before this was added); `started_at` of a restart is null before its transcript is readable |
+| `stage_started` | `label`, `agent_type`, `model`, `started_at` (epoch s): a new stage or a restart; never for a replay from cache. `agent_type` / `model` come from the stage's progress entry, else from its spawn-time meta (`agent-<id>.meta.json`); a script stage (setup, merge, interpret, verify) has `agent_type` `workflow-subagent`, as does its `stage_agent` on `/stages` and `/activity`; the `stage_agent` group-bys and `/agents` leave it out. Both are null when neither source is readable (and in events stored before this was added); `started_at` of a restart is null before its transcript is readable |
 | `stage_finished` | `label`, `agent_type`, `model` (as `stage_started`), `status` (`completed`), `started_at`, `finished_at` (epoch s): a stage newly completed; never for a replay. A stage killed with its attempt has a `stage_started` and no `stage_finished` |
 | `attempt_closed_at_boot` | `n`, `status`, `outcome`, `reason` |
 | `retry_scheduled` | `n`, `why`, `at` (when due), `corrective`, `resumes`, `call_retries`, `stage_retries`, `rate_limit_waited_s` |

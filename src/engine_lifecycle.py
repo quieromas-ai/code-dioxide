@@ -615,6 +615,14 @@ async def _upsert(
     numbers = stage_numbers(entry)
     if live is not None and step.status == "running":
         numbers = _fill(numbers, live)
+    if numbers.last_tool == RESULT_TOOL:
+        # The stage's closing report, not its work: the last real tool (tracked live) stays.
+        numbers = dataclasses.replace(numbers, last_tool=None)
+    if numbers.duration_s is None and started_at is not None and not cached:
+        # A stage no transcript measures (a script stage) still shows how long it has run; a
+        # replay keeps the duration of the run that measured it.
+        end = finished_at if finished_at is not None else now
+        numbers = dataclasses.replace(numbers, duration_s=max(0.0, end - started_at))
     agent_type = numbers.agent_type or (meta.agent_type if meta else None)
     model = numbers.model or (meta.model if meta else None)
     await db.execute(

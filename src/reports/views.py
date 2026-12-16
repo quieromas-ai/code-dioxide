@@ -6,12 +6,15 @@ one-line text fields derived under ``src.reports.textfields`` (``title``, ``prog
 ``error_summary``, and an attempt's ``detail_summary``): first line only, redacted, capped.
 A task's ``branch`` is listed only when it is the branch template over the title text (the given
 title, else the description's first line) and the title's shaping leaves it as is
-(``branch_from_title``; else null): a slug of the title. Its ``live`` activity (tool names,
+(``branch_from_title``; else null): a slug of the title. A lifecycle's ``output`` adds
+``result``: the return's status and stage and the result's ids, enum values and shas (its
+branch under the same rule). Its ``live`` activity (tool names,
 times, and background task descriptions one line, redacted, capped) is listed too. Full
 descriptions, errors, output text, return values, questions and answers never reach a reports
 caller.
 """
 
+import re
 from typing import Any
 
 LIST_KEYS = ("tasks", "count", "next_cursor", "error", "status")
@@ -28,6 +31,17 @@ STATUS_KEYS = (
     "kind", "agent", "branch", "live",
 )  # fmt: skip
 OUTPUT_KEYS = ("tokens_used", "cost_usd")
+# A lifecycle's result (``output.return``): its status and stage, and from ``result`` only ids,
+# enum values, booleans and shas; ``branch`` follows the task's branch rule.
+RETURN_KEYS = ("status", "stage")
+RESULT_KEYS = ("branch", "gate", "review", "merge_sha", "merged", "approved_head")
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+STAGE = re.compile(r"[a-z0-9-]{1,80}(@a[0-9]{1,4})?")  # a workflow step label
+ENUMS = {
+    "status": frozenset({"completed", "needs_human", "stage_failed", "cancelled"}),
+    "gate": frozenset({"green", "red"}),
+    "review": frozenset({"approve", "changes"}),
+}
 STEP_KEYS = (
     "label", "phase", "status", "started_count", "cached", "agent_id", "started_at",
     "finished_at", "timing",
@@ -45,12 +59,44 @@ def reports_list(payload: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+def _valid(key: str, value: Any) -> bool:
+    """Only the shape a lifecycle return gives a key: a stage agent may have relayed anything."""
+    if key in ("merge_sha", "approved_head"):
+        return isinstance(value, str) and SHA.fullmatch(value) is not None
+    if key == "merged":
+        return isinstance(value, bool)
+    if key == "stage":
+        return isinstance(value, str) and STAGE.fullmatch(value) is not None
+    allowed = ENUMS.get(key)
+    return isinstance(value, str) and (allowed is None or value in allowed)
+
+
+def _lifecycle_result(value: Any, branch: str | None) -> dict[str, Any] | None:
+    """``branch``: the task's branch as reports scope shows it (None when hidden); the result's
+    branch is shown only when it is that one."""
+    if not isinstance(value, dict):
+        return None
+    result = value.get("result")
+    found = _only(value, RETURN_KEYS)
+    if isinstance(result, dict):
+        found.update(_only(result, RESULT_KEYS))
+    out = {key: item for key, item in found.items() if key == "branch" or _valid(key, item)}
+    if "branch" in out:
+        out["branch"] = branch if branch is not None and out["branch"] == branch else None
+    return out
+
+
 def reports_status(payload: dict[str, Any]) -> dict[str, Any]:
     view = _only(payload, STATUS_KEYS)
     if "branch" in view and payload.get("branch_from_title") is not True:
         view["branch"] = None
     if isinstance(view.get("output"), dict):
-        view["output"] = _only(view["output"], OUTPUT_KEYS)
+        output = view["output"]
+        view["output"] = _only(output, OUTPUT_KEYS)
+        if payload.get("kind") == "lifecycle":
+            result = _lifecycle_result(output.get("return"), view.get("branch"))
+            if result:
+                view["output"]["result"] = result
     elif "output" in view:
         view["output"] = None
     if isinstance(view.get("steps"), list):

@@ -246,8 +246,9 @@ def iter_lines(fh: IO[bytes], offset: int, final: bool = False) -> Iterator[tupl
 class _Budget:
     """Page caps: redacted chars (or UTF-8 bytes when ``full``) and entry count."""
 
-    def __init__(self, cap: int, limit: int, full: bool) -> None:
+    def __init__(self, cap: int, limit: int, full: bool, line_cap: int | None = None) -> None:
         self.cap, self.limit, self.full = cap, max(1, limit), full
+        self.line_cap = cap if line_cap is None else min(cap, line_cap)
         self.used = 0
         self.count = 0
 
@@ -255,9 +256,9 @@ class _Budget:
         """The text to serve (truncated when needed), or None when the page is full."""
         if self.count >= self.limit:
             return None
-        if not self.full and len(text) > self.cap:
+        if not self.full and len(text) > self.line_cap:
             # The marker length is bounded by the one for n = len(text): the result fits the cap.
-            keep = max(0, self.cap - len(TRUNCATED.format(n=len(text))))
+            keep = max(0, self.line_cap - len(TRUNCATED.format(n=len(text))))
             text = text[:keep] + TRUNCATED.format(n=len(text) - keep)
         size = len(text.encode("utf-8", "replace")) if self.full else len(text)
         if self.count and self.used + size > self.cap:
@@ -328,9 +329,11 @@ def read_page(
     limit: int,
     full: bool,
     merged: bool = False,
+    line_cap: int | None = None,
 ) -> Page:
-    """One page. ``merged``: only timestamped lines, ordered by time across the sources."""
-    budget = _Budget(cap, limit, full)
+    """One page. ``merged``: only timestamped lines, ordered by time across the sources.
+    ``line_cap``: a longer line is served cut (unless ``full``); default ``cap``."""
+    budget = _Budget(cap, limit, full, line_cap)
     entries: list[dict[str, Any]] = []
     with ExitStack() as stack:
         feeds: list[_Feed] = []
@@ -382,6 +385,7 @@ def read_tail(
     limit: int,
     full: bool,
     merged: bool = False,
+    line_cap: int | None = None,
 ) -> Page:
     """The newest entries: every page is read from ``cursor`` to the end, and the last ones that
     fit one page's caps (``limit`` entries, ``cap`` chars or bytes; at least one) are served with
@@ -391,8 +395,9 @@ def read_tail(
     position = cursor
     while True:
         page = read_page(
-            sources, position, base, cap=cap, limit=max(limit, 200), full=full, merged=merged
-        )
+            sources, position, base, cap=cap, limit=max(limit, 200), full=full, merged=merged,
+            line_cap=line_cap,
+        )  # fmt: skip
         kept.extend(page.entries)
         position = page.cursor
         if page.exhausted or not page.entries:

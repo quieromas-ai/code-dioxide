@@ -251,3 +251,19 @@ async def test_graph_start_tie_broken_by_label(reports: Env) -> None:
     ])  # fmt: skip
     # a-step (zero length, first by label) is its own wave; b-step starts at its end: a new wave.
     assert edges == {("a-step", "b-step", "next"), ("b-step", "c-step", "next")}
+
+
+async def test_script_stages_name_the_workflow_subagent(reports: Env) -> None:
+    """A script stage's step row has no agent type; reports name the generic agent that ran it
+    instead of null. A role stage without one stays null."""
+    await insert_task("w2", kind="lifecycle", agent="lead", status="completed")
+    for label in ("setup", "verify-qa-r1@a1", "interpret-review-r2-1", "merge@a1", "implement"):
+        await insert_step("w2", label, status="completed", started_count=1)
+    async with client_as(reports, Access.reports) as client:
+        body = (await client.get("/api/v1/tasks/w2/stages")).json()
+    agents = {r["label"]: r["stage_agent"] for r in body["rows"]}
+    assert agents == {
+        "setup": "workflow-subagent", "verify-qa-r1@a1": "workflow-subagent",
+        "interpret-review-r2-1": "workflow-subagent", "merge@a1": "workflow-subagent",
+        "implement": None,
+    }  # fmt: skip

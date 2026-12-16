@@ -14,7 +14,7 @@ from src.database import get_db
 from src.logpager import iso
 from src.redact import Redactor
 from src.reports.query import submitter_clause
-from src.reports.textfields import TITLE_CAP, error_summary, one_line
+from src.reports.textfields import ELLIPSIS, TITLE_CAP, error_summary, one_line
 from src.tasks import Task
 
 if TYPE_CHECKING:
@@ -51,20 +51,19 @@ WORKFLOW_TASK = "local_workflow"  # the background task type of a Workflow run
 
 
 def _branch_from_title(engine: "TaskEngine", task: Task) -> bool:
-    """Whether the branch name is exactly the current template over the task's title text (the
-    title given at submit, else the description's first line) and the title's shaping
-    (redaction, the home dir as ~, markers) leaves that line as is: the branch then shows
-    nothing the title does not (reports scope shows the branch only then)."""
+    """Whether the branch name is exactly the current template over the title as reports scope
+    shows it (``observed_fields``: shaped, capped with "…"; the "…" dropped): the branch then
+    shows nothing the title does not (reports scope shows the branch only then). A title cut at
+    the cap qualifies when the slug of its shown part is the branch's (the slug keeps 40
+    characters): the cut hides nothing the branch shows."""
     roles = engine.roles
-    source = task.title if task.title is not None else task.description
-    if not task.branch or roles is None or source is None:
+    if not task.branch or roles is None:
         return False
-    first = source.split("\n", 1)[0]
-    # Unchanged by the title's shaping and within its cap: the slug can hold nothing past it.
-    if one_line(first, TITLE_CAP, engine.redactor) != first:
+    shown = observed_fields(task, engine.redactor)["title"]
+    if shown is None:
         return False
     try:
-        return task.branch == roles.branch_name(source, task.id)
+        return task.branch == roles.branch_name(shown.removesuffix(ELLIPSIS), task.id)
     except (KeyError, IndexError, ValueError):
         return False
 
@@ -190,11 +189,14 @@ async def _attempts_by_mode(db: aiosqlite.Connection, task_id: str) -> dict[str,
 
 async def task_usage(
     engine: "TaskEngine", task: Task, db: aiosqlite.Connection
-) -> tuple[float, int | None, bool]:
+) -> tuple[float | None, int | None, bool]:
     """Cost and tokens of a task so far: its finished attempts (written at attempt end) plus, for
-    an attempt still running, the last interim ``result`` record of its stream. ``partial`` is true
-    while the task runs an attempt: the figures can still grow. An open attempt row on a task that
-    is not running (a leftover) adds nothing."""
+    an attempt still running, the last interim ``result`` record of its stream; a lifecycle
+    attempt without one yet (its parent waits in the Workflow call) adds the billed tokens of the
+    stages measured so far, and its cost is None (not known before the parent's result: dioxide
+    has no price list). ``partial`` is true while the task runs an attempt: the figures can
+    still grow. An open attempt row on a task that is not
+    running (a leftover) adds nothing."""
     task_id = task.id
     async with db.execute(
         "SELECT SUM(cost_usd) AS cost, SUM(tokens) AS tokens FROM attempts WHERE task_id = ?",
@@ -206,11 +208,26 @@ async def task_usage(
     found = await open_attempt_share(engine, task, db)
     if found is None:
         return cost, tokens, False
-    _, share = found
+    n, share = found
     if share is not None:
         cost += share.cost_usd or 0.0
         tokens = (tokens or 0) + (share.tokens or 0)
+    elif task.is_lifecycle:
+        if staged := await _stage_tokens(db, task_id, n):
+            tokens = (tokens or 0) + staged
+        return None, tokens, True
     return cost, tokens, True
+
+
+async def _stage_tokens(db: aiosqlite.Connection, task_id: str, n: int) -> int:
+    """The billed tokens of attempt ``n``'s measured stages (``step_models``), every class."""
+    async with db.execute(
+        "SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_5m_tokens "
+        "+ cache_write_1h_tokens) AS n FROM step_models WHERE task_id = ? AND attempt_n = ?",
+        (task_id, n),
+    ) as cur:
+        row = await cur.fetchone()
+    return int(row["n"] or 0) if row else 0
 
 
 async def open_attempt_interim(

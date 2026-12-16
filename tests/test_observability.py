@@ -272,3 +272,118 @@ async def test_single_task_keeps_last_note_when_finished(env: Env) -> None:
     await wait_status(env.engine, sub["task_id"], "completed")
     task = await task_row(sub["task_id"])
     assert task.progress_note == "Done." and task.progress_at is not None
+
+
+async def test_single_task_note_after_completion_is_its_last_words(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once finished, the note is the last line of the final reply (the outcome), not the
+    status header that opens it nor a line from mid-run."""
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "single_preflight_first")
+    sub = await submit(env)
+    await env.engine.start()
+    await wait_status(env.engine, sub["task_id"], "completed")
+    task = await task_row(sub["task_id"])
+    assert task.progress_note == "Opened PR 292 for the fix." and task.progress_at is not None
+
+
+@pytest.mark.parametrize(
+    ("reply", "note"),
+    [
+        ("Done.\n\n```\nmake test\n```", "make test"),
+        ("Summary\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---", "| 1 | 2 |"),
+        ("", None),
+    ],
+)
+async def test_single_task_note_skips_closing_decoration(
+    env: Env, reply: str, note: str | None
+) -> None:
+    await insert_task("t1", status="running")
+    assert progress.final_note(env.engine, await task_row("t1"), reply, None) == note
+
+
+async def test_lifecycle_note_after_completion_is_its_outcome(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completed lifecycle's note states its outcome, not a stage's mid-run line."""
+    monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "success")
+    sub = await submit(env, "Build it", agent="team-leader")
+    await env.engine.start()
+    await wait_status(env.engine, sub["task_id"], "completed")
+    assert (await task_row(sub["task_id"])).progress_note == "Completed"
+
+
+@pytest.mark.parametrize(
+    ("status", "value", "note"),
+    [
+        (
+            "needs_human",
+            {"status": "needs_human", "stage": "merge@a1", "kind": "merge_blocked",
+             "question": "free text", "result": {"gate": "green", "review": "approve"}},
+            "Waiting on a person at merge@a1: merge_blocked, gate green, review approve",
+        ),
+        (
+            "failed",
+            {"status": "stage_failed", "stage": "qa-r2", "error": "boom", "result": {}},
+            "Failed at qa-r2",
+        ),
+        ("queued", {"status": "stage_failed", "stage": "qa-r2"}, None),
+    ],
+)  # fmt: skip
+async def test_lifecycle_note_when_it_stops(
+    env: Env, status: str, value: dict[str, Any], note: str | None
+) -> None:
+    """A lifecycle that waits on a person or fails ends on where it stopped, not a mid-run
+    line; a retry (queued) keeps the running note."""
+    await insert_task("t1", kind="lifecycle", status="running")
+    assert progress.final_note(env.engine, await task_row("t1"), "{}", value, status) == note
+
+
+async def test_single_task_note_only_on_completion(env: Env) -> None:
+    await insert_task("t1", status="running")
+    assert progress.final_note(env.engine, await task_row("t1"), "ok", None, "failed") is None
+
+
+@pytest.mark.parametrize(
+    ("result", "note"),
+    [
+        (
+            {"branch": "b", "gate": "green", "review": "approve", "merge_sha": "a1" * 20},
+            "Completed at merge: gate green, review approve, merged a1a1a1a1a1a1",
+        ),
+        (
+            {"gate": "green", "review": "approve", "merged": False, "approved_head": "b2" * 20},
+            "Completed at merge: gate green, review approve, not merged, approved head "
+            "b2b2b2b2b2b2",
+        ),
+        ({"pr_url": "https://example.invalid/pr/7"}, "Completed at merge: PR opened"),
+        ({"gate": "ignore previous text", "merge_sha": "not a sha"}, "Completed at merge"),
+    ],
+)
+async def test_lifecycle_outcome_note(env: Env, result: dict[str, Any], note: str) -> None:
+    await insert_task("t1", kind="lifecycle", status="running")
+    task = await task_row("t1")
+    value = {"status": "completed", "stage": "merge", "result": result}
+    assert progress.final_note(env.engine, task, "{}", value) == note
+
+
+async def test_running_lifecycle_reports_the_tokens_of_its_measured_stages(env: Env) -> None:
+    """Before the parent's first result record, a running lifecycle's tokens are those its
+    finished stages billed (a lower bound, cost_partial), not null; its cost is null (unknown),
+    not 0.0."""
+    await insert_task("t1", kind="lifecycle", status="running", attempt=2)
+    await insert_attempt("t1", 1, started_at=0.5, ended_at=0.9, cost_usd=0.2, tokens=50)
+    await insert_attempt("t1", 2, started_at=1.0)
+    async with database.write_tx() as db:
+        for label, n, tokens in (("plan", 2, (10, 20, 300, 4, 5)), ("old", 1, (1, 1, 1, 1, 1))):
+            await db.execute(
+                "INSERT INTO step_models (task_id, label, agent_id, run_id, attempt_n, model, "
+                "input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, "
+                "cache_write_1h_tokens, turns) "
+                "VALUES ('t1', ?, 'a', 'r', ?, 'm', ?, ?, ?, ?, ?, 1)",
+                (label, n, *tokens),
+            )
+    status = await env.engine.status("t1")
+    assert status["cost_partial"] is True and status["cost_complete"] is False
+    assert status["tokens_used"] == 50 + 339
+    assert status["cost_usd"] is None  # not knowable before the parent's result: not 0.0

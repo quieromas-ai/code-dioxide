@@ -435,6 +435,16 @@ const QA_REUSE =
   "You may reuse it or other evidence for the same head sha (the engineer's or a reviewer's), " +
   "accept a cached result or run it again; record which in verification.mode.";
 
+// Where a stage that runs commands keeps their logs, so QA and the reviewers find them. The
+// label is the epoch-free one, so a re-run's prompt stays unchanged.
+function evidenceRule(stageLabel) {
+  return (
+    "Save the output of every command whose result others should see (test runs, builds, " +
+    `device or UI flows) under ${EVIDENCE}/${stageLabel}/ (create it), never under /tmp or ` +
+    "elsewhere outside the run, and name those files in your report."
+  );
+}
+
 function implementPrompt(plan) {
   return prompt(
     "Stage: implement. Ground truth first: run " +
@@ -442,17 +452,19 @@ function implementPrompt(plan) {
       "the worktree to see what is already done; continue from there.",
     `Implement the task in ${BRIEF} following the plan, committing on branch ${A.branch}. ` +
       "Report the commits on the branch, whether the tests pass and the head sha (the full " +
-      `sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`).`,
+      `sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`). ` +
+      evidenceRule("implement"),
     planSection(plan),
     guidanceSection(),
   );
 }
 
-function fixPrompt(kind, plan, items) {
+function fixPrompt(kind, plan, items, stageLabel) {
   return prompt(
     `Stage: ${kind} fixes. Address every item below in the worktree, committing on branch ` +
       `${A.branch}. The task is in ${BRIEF}. Report the new commits, whether the tests pass and ` +
-      `the head sha (the full sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`).`,
+      `the head sha (the full sha printed by \`git -C ${sh(A.worktree)} rev-parse HEAD\`). ` +
+      evidenceRule(stageLabel),
     "Items:\n" + items.map((item) => `- ${item}`).join("\n"),
     planSection(plan),
     guidanceSection(),
@@ -503,7 +515,9 @@ function qaPrompt(plan, stageLabel, verifyNote = "") {
     `Stage: QA. Verify branch ${A.branch} in the worktree against the acceptance criteria of ` +
       `the task in ${BRIEF} and the plan. Do not modify files or commits, with one exception: ` +
       `create the directory ${A.run_dir}/out/evidence/${stageLabel}/ and save every evidence ` +
-      "file (screenshots, logs) there; it is the only place you may write. " + CLAIMS + " " +
+      "file (screenshots, logs) there; it is the only place you may write. Earlier stages keep " +
+      `their logs under ${EVIDENCE}/<stage>/: read them before recording a check as not_run. ` +
+      CLAIMS + " " +
       VERIFICATION_RULE + " " +
       "Return green or red with the failures, your evidence with the paths of those files, the " +
       "checks, the verification, and the head sha " +
@@ -762,7 +776,7 @@ async function rounds({ name, phaseTitle, configured, check, fixKind, fixBase })
       if (used >= limit) break;
       roundEpoch = epoch;
       await stage(fixBase(n), ROLES.implementer, phaseTitle, IMPLEMENT_SCHEMA, () =>
-        fixKind(last.items),
+        fixKind(last.items, fixBase(n)),
       );
       if (epoch !== roundEpoch) used = 1;
     }
@@ -813,7 +827,7 @@ function reviewLoop(plan) {
       const round = await reviewRound(n, plan, verifySection(base, verified, REVIEW_REUSE));
       return { passed: round.approved, items: round.findings };
     },
-    fixKind: (items) => fixPrompt("review", plan, items),
+    fixKind: (items, base) => fixPrompt("review", plan, items, base),
     fixBase: (n) => `fix-r${n}`,
   });
 }
@@ -834,7 +848,7 @@ function qaLoop(plan) {
       lastQaLabel = label(base);
       return { passed: qa.gate === "green", items: qa.failures, head: qa.head_sha };
     },
-    fixKind: (items) => fixPrompt("QA", plan, items),
+    fixKind: (items, base) => fixPrompt("QA", plan, items, base),
     fixBase: (n) => `qa-fix-r${n}`,
   });
 }

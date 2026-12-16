@@ -78,19 +78,35 @@ async def position(db: aiosqlite.Connection, task_id: str) -> int:
     return int(row["n"]) if row else 0
 
 
-def _current_branch(cwd: str) -> str | None:
+def _git_out(cwd: str, *args: str) -> str | None:
+    """A git command's stdout, stripped; None when it fails or cannot run."""
     try:
         out = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
+            ["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30, check=False
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    branch = out.stdout.strip()
-    return branch if out.returncode == 0 and branch and branch != "HEAD" else None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _default_branch(cwd: str) -> str | None:
+    """The branch a lifecycle merges into when the caller names none: the local branch that
+    origin/HEAD points at, else a local ``main`` or ``master``; None when there is none. Never
+    the checked-out branch: that may be unrelated work, and the merge would move it."""
+    candidates = []
+    remote_head = _git_out(cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    if remote_head and remote_head.startswith("origin/"):
+        candidates.append(remote_head.removeprefix("origin/"))
+    candidates += ["main", "master"]
+    for name in candidates:
+        if _git_out(cwd, "rev-parse", "--verify", "-q", f"refs/heads/{name}") is not None:
+            return name
+    return None
+
+
+def _current_branch(cwd: str) -> str | None:
+    branch = _git_out(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+    return branch if branch and branch != "HEAD" else None
 
 
 async def submit(
@@ -256,13 +272,19 @@ async def new_row(
         raise Rejected(f"project_dir {cwd} is not a directory")
     base = context.get("base_branch")
     if not isinstance(base, str) or not base:
-        base = await asyncio.to_thread(_current_branch, cwd)
+        # A lifecycle merges into its base: the repository's default branch unless named. A
+        # single task only records the branch it runs on.
+        find = _default_branch if kind == KIND_LIFECYCLE else _current_branch
+        base = await asyncio.to_thread(find, cwd)
     task_id = str(uuid.uuid4())
     branch = worktree = None
     if kind == KIND_LIFECYCLE:
         _check_merge_options(context)
         if base is None:
-            raise Rejected(f"project_dir {cwd} is not a git repository on a branch")
+            raise Rejected(
+                f"project_dir {cwd} has no default branch (origin/HEAD, main or master): "
+                "give input_context.base_branch"
+            )
         # Named after the title (the given one, else the description's first line): a branch
         # shows nothing a task's title does not.
         branch = roles.branch_name(title or description, task_id) if roles is not None else ""

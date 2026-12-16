@@ -11,7 +11,7 @@ from src.engine_lifecycle import served_step_status
 from src.engine_read import iso_or_none
 from src.reports.entities import NotFound, page
 from src.reports.stage_costs import StageCost, task_costs
-from src.stages import normalize_stage
+from src.stages import normalize_stage, stage_agent_of
 
 _ATTEMPT = re.compile(r"^(?P<base>.*)@a(?P<n>\d+)$")
 
@@ -45,7 +45,7 @@ async def stages(
         {
             "i": i, "label": r["label"], "stage": normalize_stage(r["label"]), "phase": r["phase"],
             "status": served_step_status(r["status"], task_status),
-            "stage_agent": r["agent_type"], "model": r["model"],
+            "stage_agent": stage_agent_of(r["label"], r["agent_type"]), "model": r["model"],
             "started_count": r["started_count"], "cached": bool(r["cached"]),
             "started_at": iso_or_none(r["started_at"]),
             "finished_at": iso_or_none(r["finished_at"]), "duration_s": r["duration_s"],

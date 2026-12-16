@@ -30,6 +30,19 @@ All notable changes to code-dioxide. The format follows
 
 ### Changed
 
+- Lifecycle base branch: without `input_context.base_branch` a lifecycle now merges into the
+  repository's default branch (the local branch origin/HEAD points at, else `main`, else
+  `master`; a submit with none of them is refused) instead of the branch checked out at submit,
+  which could be unrelated work that the merge then moved. Single tasks still record their
+  checked-out branch.
+- `get_task_logs`: a line longer than `log_line_chars` (default 2,000) is served cut unless
+  `full=true`, so one long stage result no longer ends the first page after a few entries.
+- A finished task's `progress_note` is its outcome, not a mid-run line: a lifecycle that
+  completes, waits on a person or fails names where it stopped (and the ask's kind, the gate,
+  the review and how it merged); a completed single task's note is the last line of its final
+  reply (not a status header, a code fence or a rule).
+- Reporting `/tasks/{id}/stages` and `/activity`: a script stage (setup, merge, verify, interpret)
+  names `workflow-subagent` as its `stage_agent` instead of null.
 - Reports token: it now sees four one-line text fields (`title`, `progress_note`,
   `error_summary`, `detail_summary`), each redacted and capped; before, it saw no free text. A task's
   title defaults to the first line of its description, so that line is visible to holders of
@@ -37,9 +50,24 @@ All notable changes to code-dioxide. The format follows
 
 ### Fixed
 
+- Merge stage: a branch that carries commits of another line of work (a commit of
+  `<base>..<branch>` that another local branch or remote-tracking ref also has, e.g. after a
+  stage reset the worktree onto `origin/main`) is refused (`needs_human`) by both strategies:
+  the squash would have bundled those commits under the task's subject. A ref that holds the
+  task's tip (a stacked branch, a review checkout, a PR-head ref) does not count.
+- Reporting `/tasks/{id}` shows the `branch` of a title cut at the 80-character cap when the
+  branch is the slug of the shown part (it was null for every long title).
+- Reporting `/tasks/{id}`: a lifecycle's `output` adds `result` (status, stage, gate, review,
+  `merge_sha`, `merged`, `approved_head`; `branch` under the task's rule).
+- A running lifecycle's `tokens_used` counts the billed tokens of its finished stages (it was
+  null until the parent ended); its `cost_usd` is null until then (it read 0.0).
+- Step rows: a finished stage keeps its last real tool, not the closing `StructuredOutput`; a
+  stage no transcript measures (setup, merge) has a `duration_s` while running and once done.
+- The implement and fix stages are told to keep command logs (test runs, device or UI flows)
+  under the run's evidence dir instead of `/tmp`, and QA to read them before recording `not_run`.
 - `cost_complete` is false while a task runs (`check_task_status`, `/tasks`): the running
   attempt's spend is not final.
-- `progress_note` cap 160 → 500 characters (still the first line, redacted): a status line such
+- `progress_note` cap 160 → 500 characters (one line, redacted): a status line such
   as a pre-flight summary was cut mid-word with no way to read the rest.
 - Review and QA `checks[].result` accepts `not_run` (a check that never executed, e.g. no
   device), and the stages are told to use it with `source: not_verified`; before, an unrun check

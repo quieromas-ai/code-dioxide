@@ -15,7 +15,7 @@ from src.engine_read import (
     task_usage,
 )
 from src.reports.query import Filters, where
-from src.stages import normalize_stage
+from src.stages import normalize_stage, stage_agent_of
 from src.tasks import Task
 
 COLUMNS = (
@@ -75,7 +75,8 @@ async def _row(db: aiosqlite.Connection, engine: TaskEngine, task: Task) -> dict
                     )
         if task.is_lifecycle and (step := await _running_step(db, task.id)) is not None:
             row.update(
-                stage=normalize_stage(step["label"]), stage_agent=step["agent_type"],
+                stage=normalize_stage(step["label"]),
+                stage_agent=stage_agent_of(step["label"], step["agent_type"]),
                 stage_model=step["model"], last_tool=step["last_tool"],
                 last_activity_at=iso_or_none(step["last_progress_at"]),
             )  # fmt: skip

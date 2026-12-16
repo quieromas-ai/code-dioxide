@@ -1416,3 +1416,20 @@ async def test_start_log_hints_when_script_model_unset(tmp_path: Path) -> None:
         records = [json.loads(line) for line in settings.server_log_path.read_text().splitlines()]
         hints = [r for r in records if r["msg"].startswith("script_model is not set")]
         assert len(hints) == int(hinted), script_model
+
+
+async def test_one_long_line_does_not_end_the_first_page(env: Env) -> None:
+    """A stage result tens of thousands of characters long is cut to log_line_chars, so
+    the first page still holds the entries around it instead of stopping before it."""
+    task_id = await finished_single(env)
+    _, stderr = env.engine.runstore.attempt_paths(task_id, 1)
+    lines = [f"line {i}" for i in range(5)] + ["z" * 45000] + [f"after {i}" for i in range(30)]
+    stderr.write_text("\n".join(lines) + "\n")
+    page = await debug.task_logs(env.engine, task_id, "stderr-1")
+    served = [e["line"] for e in page["entries"]]
+    assert len(served) == len(lines) and page["done"] is True
+    cap = env.settings.log_line_chars
+    kept = served[5].split("…[truncated ", 1)[0]
+    assert len(served[5]) == cap and served[5] == f"{kept}…[truncated {45000 - len(kept)} chars]"
+    full = await debug.task_logs(env.engine, task_id, "stderr-1", full=True)
+    assert [e["line"] for e in full["entries"]] == lines  # full=true keeps every line whole

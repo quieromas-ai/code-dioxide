@@ -940,6 +940,16 @@ def play_single_success(ctx: Ctx) -> int:
     return 0
 
 
+def play_single_preflight_first(ctx: Ctx) -> int:
+    """The final reply opens with a status header and ends with the outcome."""
+    ctx.init()
+    ctx.text("Working on it.")
+    final = "Pre-flight: project=~/p. Protocol: loaded.\n\nOpened PR 292 for the fix."
+    ctx.text(final)
+    ctx.result(0, final, total_cost_usd=0.0042)
+    return 0
+
+
 SCENARIOS: dict[str, Callable[[Ctx], int]] = {
     "success": play_workflow,
     "background_return": play_workflow,
@@ -983,6 +993,7 @@ SCENARIOS: dict[str, Callable[[Ctx], int]] = {
     "ratelimit_text_in_output": play_ratelimit_text,
     "refuse_resume": play_refuse_resume,
     "single_success": play_single_success,
+    "single_preflight_first": play_single_preflight_first,
 }
 
 

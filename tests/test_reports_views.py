@@ -91,7 +91,7 @@ async def test_reports_scope_hides_branch_beyond_the_title(env: Env) -> None:
         "t-home-00001": (f"Fix {home}/app crash", None),
         "t-redact-001": ("Rotate password=hunter2-example now", None),
         "t-pastcap-01": ("日" * 90 + " acquire the target q3", None),  # slug past the title cap
-        "t-cap81-0001": ("x" * 81, None),  # one past the title cap
+        "t-cutslug-01": ("!" * 75 + " payroll export", None),  # slug words cut by the cap
     }
     for task_id, (description, title) in cases.items():
         await insert_task(
@@ -120,11 +120,89 @@ async def test_reports_scope_shows_a_branch_named_after_the_given_title(env: Env
 async def test_reports_scope_shows_a_branch_of_a_title_at_the_cap(env: Env) -> None:
     roles = env.engine.roles
     assert roles is not None
-    description = "x" * 80
+    for task_id, description in (("t-cap80-0001", "x" * 80), ("t-cap81-0001", "x" * 81)):
+        await insert_task(
+            task_id, kind="lifecycle", description=description, status="completed",
+            branch=roles.branch_name(description, task_id), created_at=1.0,
+        )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        for task_id in ("t-cap80-0001", "t-cap81-0001"):
+            body = (await client.get(f"/api/v1/tasks/{task_id}")).json()
+            assert body["branch"] is not None, task_id
+
+
+async def test_reports_scope_shows_the_branch_of_a_title_cut_at_the_cap(env: Env) -> None:
+    """A title past the cap is shown cut with "…"; the branch slug (40 characters) of the
+    full title equals the slug of the shown part, so it shows nothing the title does not."""
+    roles = env.engine.roles
+    assert roles is not None
+    title = (
+        "Acme APP-20 / ticket 1108 / TD-32: lifecycle, E7 completion window on "
+        "PATCH /progress and the mobile read-only view"
+    )
+    branch = roles.branch_name(title, "t-long-00001")
     await insert_task(
-        "t-cap80-0001", kind="lifecycle", description=description, status="completed",
-        branch=roles.branch_name(description, "t-cap80-0001"), created_at=1.0,
+        "t-long-00001", kind="lifecycle", description="Brief", title=title, branch=branch,
+        status="completed", created_at=1.0,
     )  # fmt: skip
     async with client_as(env, Access.reports) as client:
-        body = (await client.get("/api/v1/tasks/t-cap80-0001")).json()
-    assert body["branch"] is not None
+        body = (await client.get("/api/v1/tasks/t-long-00001")).json()
+    assert body["title"].endswith("…") and len(body["title"]) == 80
+    assert body["branch"] == branch
+
+
+async def test_reports_scope_lists_the_lifecycle_result(env: Env) -> None:
+    """A finished lifecycle's result (ids, enums, shas) reaches reports scope; its free
+    text does not, and the branch in it follows the task's branch rule."""
+    roles = env.engine.roles
+    assert roles is not None
+    branch = roles.branch_name("Fix the widget", "t-res-00001")
+    value = {
+        "status": "completed", "stage": "merge",
+        "result": {
+            "branch": branch, "gate": "green", "review": "approve", "merge_sha": "a1" * 20,
+            "merged": False, "approved_head": "b2" * 20, "pr_url": f"https://x/{SECRET}",
+            "note": SECRET,
+        },
+    }  # fmt: skip
+    output = {"text": SECRET, "return": value, "tokens_used": 7, "cost_usd": 0.5}
+    await insert_task(
+        "t-res-00001", kind="lifecycle", description="Fix the widget", branch=branch,
+        status="completed", output_json=json.dumps(output), created_at=1.0,
+    )  # fmt: skip
+    hidden = {**value, "result": {**value["result"], "branch": SECRET}}
+    await insert_task(
+        "t-res-00002", kind="lifecycle", description="Other", branch=SECRET, status="completed",
+        output_json=json.dumps({**output, "return": hidden}), created_at=1.0,
+    )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        shown = (await client.get("/api/v1/tasks/t-res-00001")).json()
+        other = (await client.get("/api/v1/tasks/t-res-00002")).json()
+    assert SECRET not in json.dumps(shown) and SECRET not in json.dumps(other)
+    assert shown["output"] == {
+        "tokens_used": 7, "cost_usd": 0.5,
+        "result": {
+            "status": "completed", "stage": "merge", "branch": branch, "gate": "green",
+            "review": "approve", "merge_sha": "a1" * 20, "merged": False,
+            "approved_head": "b2" * 20,
+        },
+    }  # fmt: skip
+    assert other["output"]["result"]["branch"] is None
+
+
+async def test_reports_scope_drops_result_values_of_the_wrong_shape(env: Env) -> None:
+    """A stage agent relays the result: a value that is not a sha, a known enum or a boolean
+    never reaches reports scope."""
+    value = {
+        "status": "completed", "stage": f"merge {SECRET}",
+        "result": {"gate": SECRET, "review": "approve", "merge_sha": SECRET, "merged": "yes",
+                   "approved_head": "B2" * 20},
+    }  # fmt: skip
+    output = {"text": "", "return": value, "tokens_used": 1, "cost_usd": 0.1}
+    await insert_task(
+        "t-bad-00001", kind="lifecycle", description="Fix", status="completed",
+        output_json=json.dumps(output), created_at=1.0,
+    )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        body = (await client.get("/api/v1/tasks/t-bad-00001")).json()
+    assert body["output"]["result"] == {"status": "completed", "review": "approve"}

@@ -16,7 +16,7 @@ unchanged.
 | `answer_task(task_id, answer)` | Answer a lifecycle task in `needs_human`; it resumes in the same session. |
 | `cancel_task(task_id)` | Cancel a queued, running or `needs_human` task. It is never resumed. |
 | `list_tasks(status?, agent?, limit=20, cursor?, task?, project?, kind?, since?, until?)` | Tasks, newest first, paged by cursor. The filters match `GET /api/v1/tasks`. |
-| `get_task_logs(task_id, source?, cursor?, limit=200, full=false, tail=false)` | Page through a task's logs, oldest first; `tail=true` (no cursor) returns the newest entries and a cursor that follows what comes after. |
+| `get_task_logs(task_id, source?, cursor?, limit=200, full=false, tail=false)` | Page through a task's logs, oldest first; `tail=true` (no cursor) returns the newest entries and a cursor that follows what comes after. A line over `DIOXIDE_LOG_LINE_CHARS` (2,000) is cut with a `…[truncated N chars]` marker unless `full=true`. |
 | `get_task_debug(task_id)` | Attempts, steps, the workflow call, launch details, timeline, bundle URL. |
 
 `list_tasks` filters: `task` is one task id, `project` the task's project directory, `kind` is
@@ -39,7 +39,7 @@ a retry is always a resume of the same task, never a new task.
 | Key | Meaning |
 |---|---|
 | `project_dir` | The git repo to work in. Defaults to `default_project_dir`. Fixed at submit. |
-| `base_branch` | The branch to merge into. Defaults to the repo's current branch at submit. |
+| `base_branch` | The branch to merge into. Lifecycle default: the local branch origin/HEAD points at, else `main`, else `master` (a submit without any of them is refused); never the checked-out branch, which may be unrelated work. A single task records the branch it runs on. |
 | `plan_gate` | `true` asks for plan approval before setup. Off by default. |
 | `approved_plan` | A plan to pin: the `plan` stage is skipped. |
 | `merge_strategy` | Lifecycle only: `squash`, `pr` or `none`; overrides the `merge_strategy` setting for this task. `none` skips the merge stage: the base branch is never moved, and the result carries `merged: false` and the QA-approved head as `approved_head`. |

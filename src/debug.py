@@ -274,7 +274,7 @@ def _task_page(
     read = _read_tail if tail else _read_page
     page = read(
         sources, cursor, engine.redactor, cap=_caps(engine, full), limit=limit, full=full,
-        merged=source is None,
+        merged=source is None, line_cap=engine.settings.log_line_chars,
     )  # fmt: skip
     return _result(engine, page, page.exhausted and view.final, view.task.id, names)
 
@@ -352,7 +352,7 @@ async def server_logs(
     def page() -> dict[str, Any]:
         result = _read_page(
             [server_source(engine)], position, engine.redactor, cap=_caps(engine, full),
-            limit=limit, full=full,
+            limit=limit, full=full, line_cap=engine.settings.log_line_chars,
         )  # fmt: skip
         return _result(engine, result, result.exhausted, None)
 

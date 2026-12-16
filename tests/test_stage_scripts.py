@@ -814,3 +814,88 @@ def test_merge_own_subject_found_among_many_branch_commits(repo: Repo) -> None:
     task.subject_file.write_text("chore: shared subject\n")
     result = run_json(MERGE, *repo.merge_args(task, head=head))
     assert "needs_human" not in result
+
+
+def _reset_onto(task: Task, target: str, filename: str) -> str:
+    """The task's worktree is reset onto another line of work, then gets its own commit."""
+    git(task.worktree, "reset", "-q", "--hard", target)
+    task.head = commit_file(task.worktree, filename, "own\n", f"own work on {filename}")
+    return task.head
+
+
+@pytest.mark.parametrize("strategy", ["squash", "pr"])
+def test_merge_refuses_a_branch_reset_onto_a_remote_line(repo: Repo, strategy: str) -> None:
+    """A stage reset the worktree onto origin/main, which holds commits the base lacks: the
+    squash would carry them under this task's subject, so the merge stops for a human."""
+    task = repo.make_task("t1", "b.txt")
+    upstream = commit_file(repo.path, "up.txt", "upstream\n", "feat(up): landed elsewhere")
+    git(repo.path, "update-ref", "refs/remotes/origin/main", upstream)
+    git(repo.path, "reset", "-q", "--hard", "HEAD~1")  # local main stays behind origin/main
+    start = repo.base_sha()
+    _reset_onto(task, "origin/main", "c.txt")
+
+    result = run_json(MERGE, *repo.merge_args(task, strategy))
+    assert result["needs_human"] is True
+    assert "not this task's own" in result["reason"]
+    assert "origin/main" in result["reason"] and upstream[:12] in result["reason"]
+    assert repo.base_sha() == start
+    assert not repo.noted_commits_on_base("t1")
+
+
+def test_merge_refuses_a_branch_reset_onto_another_local_branch(repo: Repo) -> None:
+    """The base is a stale feature branch; the stage reset the worktree onto main. Squashing
+    onto the stale base would bundle every main commit it lacks."""
+    git(repo.path, "branch", "stale")
+    commit_file(repo.path, "m1.txt", "m1\n", "feat(m1): on main only")
+    repo.base = "stale"
+    task = repo.make_task("t1", "b.txt")
+    start = repo.base_sha()
+    _reset_onto(task, "main", "c.txt")
+
+    result = repo.merge(task)
+    assert result["needs_human"] is True
+    assert "not this task's own" in result["reason"] and "main" in result["reason"]
+    assert repo.base_sha() == start
+
+
+def test_merge_accepts_a_branch_rebased_onto_the_current_base(repo: Repo) -> None:
+    """Rebasing onto the base it merges into adds no foreign commit: base..branch is own work."""
+    task = repo.make_task("t1", "b.txt")
+    commit_file(repo.path, "later.txt", "later\n", "chore: later base work")
+    git(task.worktree, "rebase", "-q", repo.base)
+    task.head = git(task.worktree, "rev-parse", "HEAD")
+
+    result = repo.merge(task)
+    assert "needs_human" not in result
+    assert git(repo.path, "show", f"{result['merge_sha']}:later.txt") == "later"
+
+
+def test_merge_ignores_the_task_branchs_own_remote_copy(repo: Repo) -> None:
+    """A copy of the task branch on a remote (pushed for a PR) is the task's own work."""
+    task = repo.make_task("t1", "b.txt")
+    git(repo.path, "update-ref", f"refs/remotes/origin/{task.branch}", task.head)
+
+    result = repo.merge(task)
+    assert "needs_human" not in result
+
+
+def test_merge_accepts_own_commits_held_by_another_ref(repo: Repo) -> None:
+    """A ref that holds the tip (a stacked branch, a review checkout, a PR-head ref) holds the
+    task's own work: its commits are not foreign."""
+    task = repo.make_task("t1", "b.txt")
+    git(repo.path, "branch", "follow-up", task.branch)
+    git(repo.path, "update-ref", "refs/remotes/origin/pr/7", task.head)
+
+    result = repo.merge(task)
+    assert "needs_human" not in result
+
+
+def test_merge_pr_check_accepts_a_base_that_is_not_a_local_branch(repo: Repo) -> None:
+    """The pr strategy may name a remote-tracking base: the check reads it as a commit."""
+    task = repo.make_task("t1", "b.txt")
+    git(repo.path, "update-ref", "refs/remotes/origin/main", repo.base_sha())
+    args = repo.merge_args(task, "pr")
+    args[1] = "origin/main"
+    result = run_json(MERGE, *args)
+    assert result["needs_human"] is True
+    assert "remote" in result["reason"]  # got past the check, to the missing git remote

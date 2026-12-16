@@ -15,7 +15,7 @@ lists them by family; `GET /api/v1/openapi.json` is the OpenAPI document (no int
 | Token | Reaches |
 |---|---|
 | `DIOXIDE_AUTH_TOKEN` (admin) | everything |
-| `DIOXIDE_REPORTS_TOKEN` | the routes above and `/health`; numbers, ids, names and timestamps, plus four one-line text fields (`title`, `progress_note`, `error_summary`, an attempt's `detail_summary`: one line each, redacted, capped, see [reference](reporting-api-reference.md)); on the task routes full descriptions, errors, output text, return values, questions and branch names are removed |
+| `DIOXIDE_REPORTS_TOKEN` | the routes above and `/health`; numbers, ids, names and timestamps, plus four one-line text fields (`title`, `progress_note`, `error_summary`, an attempt's `detail_summary`: one line each, redacted, capped, see [reference](reporting-api-reference.md)); on the task routes full descriptions, errors, output text, questions and answers are removed; of a lifecycle's return only ids, enum values and shas are kept (`output.result`), and a branch name only when it is the slug of the shown title |
 | `DIOXIDE_CONTENT_TOKEN` | the reports routes with text kept (always redacted) and the Content family |
 
 **Tokens.** Set `DIOXIDE_REPORTS_TOKEN` and/or `DIOXIDE_CONTENT_TOKEN` in `<home>/.env` (or
@@ -94,7 +94,11 @@ to its new status when it finishes.
 attempt cut short (no result line, or killed) whose session is never resumed with a result is
 `uncounted`: its spend is missing. Task and usage rows carry `uncounted_attempts` and
 `cost_complete`. A metric sums only attempts that ended inside the window, so it can be lower
-than a task's `cost_usd` when the task spans the window's edge.
+than a task's `cost_usd` when the task spans the window's edge. While a task runs
+(`cost_partial: true`), a running attempt adds its interim result's figures; a lifecycle
+attempt has none until its parent ends, so its `tokens_used` (and the `/activity` row's
+`tokens`) adds the billed tokens of the stages finished so far, and its `cost_usd` is null
+until then: Claude Code reports cost only in a result, and dioxide keeps no price list.
 
 **Per model.** Each attempt's share is also split per model (`attempt_models`, from the result
 line's `modelUsage`): `input_tokens`, `output_tokens`, `cache_read_tokens`,

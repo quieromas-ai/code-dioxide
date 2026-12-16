@@ -168,6 +168,9 @@ class Settings(BaseSettings):
     qa_rounds: PositiveInt = 3
     merge_strategy: Literal["squash", "pr"] = "squash"
     log_page_chars: PositiveInt = 40000
+    # A served line longer than this is cut (with a "…[truncated N chars]" marker) unless
+    # full=true, so one long line (a stage's structured result) cannot fill a page by itself.
+    log_line_chars: PositiveInt = 2000
     log_full_page_bytes: PositiveInt = 5242880
     call_mismatch_retries: NonNegInt = 2
     # Backoff before a transient resume: min(retry_backoff_s * 2^resumes, retry_backoff_max_s).

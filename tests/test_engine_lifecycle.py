@@ -3,6 +3,7 @@ import dataclasses
 import json
 import os
 import stat
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,48 @@ async def test_task_without_merge_options_uses_the_setting(
     args = (await task_row(task.id)).args_dict
     assert args["merge_strategy"] == env.settings.merge_strategy
     assert "merge_subject_file" not in args
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+async def test_lifecycle_base_is_the_default_branch_not_the_checkout(env: Env) -> None:
+    """The checkout sits on unrelated work; without base_branch a lifecycle merges into
+    the repository's default branch, never into whatever happens to be checked out."""
+    _git(env.repo, "switch", "-q", "-c", "unrelated-work")
+    task = await task_row(await lifecycle(env))
+    assert task.base_branch == "main"
+
+
+async def test_lifecycle_base_follows_origin_head(env: Env) -> None:
+    _git(env.repo, "branch", "trunk")
+    _git(env.repo, "update-ref", "refs/remotes/origin/trunk", "trunk")
+    _git(env.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(env.repo, "switch", "-q", "-c", "unrelated-work")
+    task = await task_row(await lifecycle(env))
+    assert task.base_branch == "trunk"
+
+
+async def test_lifecycle_given_base_branch_wins(env: Env) -> None:
+    _git(env.repo, "branch", "release")
+    sub = await submit(
+        env, "Build it", agent="team-leader", input_context={"base_branch": "release"}
+    )
+    assert (await task_row(str(sub["task_id"]))).base_branch == "release"
+
+
+async def test_lifecycle_without_a_default_branch_is_rejected(env: Env) -> None:
+    _git(env.repo, "branch", "-m", "main", "work")
+    sub = await submit(env, "Build it", agent="team-leader")
+    assert sub["status"] == "rejected"
+    assert "base_branch" in sub["error"]
+
+
+async def test_single_task_records_the_checked_out_branch(env: Env) -> None:
+    _git(env.repo, "switch", "-q", "-c", "unrelated-work")
+    sub = await submit(env, "just answer")
+    assert (await task_row(str(sub["task_id"]))).base_branch == "unrelated-work"
 
 
 async def test_single_task_ignores_merge_options(env: Env) -> None:

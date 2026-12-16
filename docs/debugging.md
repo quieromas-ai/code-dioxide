@@ -11,7 +11,9 @@ can investigate.
   settings, the names of the child env variables), the event timeline with a reason for each engine decision, and `bundle_url`.
 - **`get_task_logs`**: sources `engine`, `server`, `attempt-<n>`, `stderr-<n>`, `journal`,
   `step:<label>`, `script`, `inputs`; without a source, a merged timeline. A running step is read
-  live. Pages hold up to 40,000 characters, or up to 5 MiB with `full=true`; continue with
+  live. Pages hold up to 40,000 characters, or up to 5 MiB with `full=true`; a line longer than
+  2,000 characters (`DIOXIDE_LOG_LINE_CHARS`) is cut with a `…[truncated N chars]` marker
+  unless `full=true`, so one long stage result does not fill a page by itself; continue with
   `next_cursor` until `done`. Pages run oldest first: for what a task is doing now, ask with
   `tail=true` (the newest entries; its `next_cursor` follows later ones). A tail reads and
   redacts the whole log each call; to keep following, page on with its `next_cursor`. A quiet log of a running

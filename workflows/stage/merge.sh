@@ -23,7 +23,12 @@
 #      killed earlier run (MERGE_HEAD, HEAD == <approved_head>) is aborted first. A subject
 #      (first line of <subject_file>) equal to that of one of the last 50 commits of <base> or of
 #      the repo's checked-out HEAD, and not of a commit of the branch, is refused (needs_human):
-#      it was copied from another change.
+#      it was copied from another change. A branch that carries commits of another line of work
+#      (a commit of <base>..<branch> that another local branch or remote-tracking ref also has:
+#      a stage reset or rebased the worktree onto, say, origin/main) is refused (needs_human):
+#      the squash would bundle them under this task's subject. The pr strategy runs both checks.
+#      Not caught: foreign commits no ref holds (a reset to FETCH_HEAD, a pruned ref) and
+#      foreign changes cherry-picked onto the branch (new commits).
 #   3. In <worktree>, compute the tree of <base> merged into the branch WITHOUT committing
 #      (merge --no-commit, write-tree), then restore worktree and index (merge --abort); a
 #      conflict -> needs_human.
@@ -204,6 +209,46 @@ check_subject_not_copied() {
   fi
 }
 
+# The other refs a foreign commit can come from: every local branch and remote-tracking ref that
+# does not hold <tip> ($1), but the task branch itself (and its copies on remotes, pushed for a
+# PR) and symbolic */HEAD refs.
+other_refs() {
+  # --no-contains: a ref holding the tip (a stacked branch, a review checkout, a PR-head ref)
+  # holds the task's own work, not other work; a stale copy of the branch is dropped by name.
+  git -C "$repo" for-each-ref --no-contains "$1" --format='%(refname)' refs/heads refs/remotes |
+    awk -v own="$branch_ref" -v name="$branch" '
+      $0 == own { next }
+      /^refs\/remotes\// {
+        rest = substr($0, 14); i = index(rest, "/")
+        if (substr(rest, i + 1) == name || substr(rest, i + 1) == "HEAD") next
+      }
+      { print }'
+}
+
+# needs_human when the branch carries commits that are not this task's own: base..tip holds a
+# commit some other branch or remote-tracking ref also has. That happens when a stage reset or
+# rebased the worktree onto another line of work (origin/main ahead of the base, another local
+# branch); the squash onto <base> would then bundle those commits under this task's subject.
+check_branch_is_own_work() {
+  local tip=$1 base_rev refs all own foreign count example subject holder
+  # the pr strategy may name a base that is not a local branch (origin/main, say)
+  base_rev=$(git -C "$repo" rev-parse --verify -q "$base_ref^{commit}" ||
+    git -C "$repo" rev-parse --verify -q "$base^{commit}") ||
+    needs_human "base not found: $base"
+  refs=$(other_refs "$tip")
+  [ -n "$refs" ] || return 0
+  all=$(git -C "$repo" rev-list "$tip" "^$base_rev")
+  own=$(printf '%s\n' "$refs" | sed 's/^/^/' | git -C "$repo" rev-list --stdin "$tip" "^$base_rev")
+  foreign=$(grep -vxF -f <(printf '%s\n' "$own") <<<"$all" || true)
+  [ -n "$foreign" ] || return 0
+  count=$(grep -c . <<<"$foreign")
+  example=$(head -n 1 <<<"$foreign")
+  subject=$(git -C "$repo" log -1 --format=%s "$example")
+  holder=$(git -C "$repo" for-each-ref --contains "$example" --no-contains "$tip" --count=1 \
+    --format='%(refname:short)' refs/heads refs/remotes)
+  needs_human "$branch carries $count commit(s) that are not this task's own (e.g. ${example:0:12} \"$subject\", also on $holder): a stage reset or rebased the worktree onto other work, and a merge into $base would bundle them; rebuild the branch from $base with only this task's commits"
+}
+
 has_merge_in_progress() {
   git -C "$worktree" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1
 }
@@ -224,6 +269,7 @@ merge_pr() {
   [ "$tip" = "$approved" ] ||
     needs_human "branch tip $tip differs from approved head $approved"
   check_subject_not_copied
+  check_branch_is_own_work "$tip"
   remote=$(git -C "$repo" remote |
     awk 'NR==1{first=$0} $0=="origin"{o=1} END{print o ? "origin" : first}')
   [ -n "$remote" ] || needs_human "pr strategy requires a git remote; none configured"
@@ -273,6 +319,7 @@ merge_squash() {
   git -C "$worktree" diff --cached --quiet ||
     needs_human "worktree $worktree has staged, uncommitted changes; refusing to merge them"
   check_subject_not_copied
+  check_branch_is_own_work "$tip"
 
   for attempt in $(seq 0 "$MAX_RETRIES"); do
     # 1 again: a concurrent run of the same task may have merged while this one was retrying

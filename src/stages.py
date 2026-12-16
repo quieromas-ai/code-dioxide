@@ -14,6 +14,18 @@ _ATTEMPT = re.compile(r"@a\d+$")
 _ROUND = re.compile(r"-r\d+(?=-|$)")
 
 
+# The stages the workflow runs as scripts (normalized labels): their step rows have no agent type.
+_SCRIPT_STAGE = re.compile(r"setup|merge|verify(-qa)?|interpret-.+")
+
+
+def stage_agent_of(label: str, agent_type: str | None) -> str | None:
+    """The agent a reports row names for a step: its own agent type, else
+    ``WORKFLOW_SUBAGENT`` for a script stage (a row the reader leaves null), else None."""
+    if agent_type is not None:
+        return agent_type
+    return WORKFLOW_SUBAGENT if _SCRIPT_STAGE.fullmatch(normalize_stage(label)) else None
+
+
 def normalize_stage(label: str) -> str:
     """``review-r1-dx-reviewer-correctness@a1`` → ``review-dx-reviewer-correctness``: the
     ``@aN`` attempt suffix and the ``-rN`` round segments stripped."""

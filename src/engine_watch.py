@@ -22,6 +22,7 @@ from src.classify import Outcome, auth_message, classify
 from src.config import CHILD_ENV_NAME
 from src.database import after_commit, get_db, write_tx
 from src.launcher import Mode, call_matches, expected_call
+from src.logpager import iso
 from src.serverlog import LOGGER_NAME
 from src.stream import (
     Ev,
@@ -449,6 +450,13 @@ async def finish_attempt(
                     "text": last.text, "tokens_used": totals.tokens, "cost_usd": totals.cost_usd,
                 }  # fmt: skip
                 update["output_json"] = json.dumps(output)
+            if update["status"] in ("completed", "needs_human", "failed"):
+                reply = last.text if last is not None else None
+                note = progress.final_note(
+                    engine, current, reply, workflow_return, update["status"]
+                )
+                if note is not None:
+                    update.update(progress_note=note, progress_at=iso(now))
             if update["status"] == "failed" and not explained:
                 error = _failure_text(engine, update["error"], exit_code, stderr_tail, last)
                 update["error"] = error

@@ -1496,3 +1496,17 @@ def test_merge_rerun_after_a_block_is_told_the_reason() -> None:
         f"The previous merge attempt was refused: {BLOCKED['reason']}"
         in _call(out, "merge@a1")["prompt"]
     )
+
+
+def test_stages_that_run_commands_keep_their_logs_in_the_evidence_dir() -> None:
+    """The implement and fix stages save the logs QA may need (device or UI flows
+    included) under the run's evidence dir, never /tmp; QA is told to look there first."""
+    evidence = f"{RUN_DIR}/out/evidence"
+    responses = _responses(**{"qa-r1": [RED], "qa-fix-r1": [FIX], "qa-r2": [GREEN]})
+    out = _run(_args(), responses)
+    for label in ("implement", "qa-fix-r1"):
+        prompt = _call(out, label)["prompt"]
+        assert f"{evidence}/{label}/" in prompt, label
+        assert "/tmp" in prompt, label  # named as the place not to use
+    qa = _call(out, "qa-r2")["prompt"]
+    assert f"{evidence}/" in qa and "before recording a check as not_run" in qa

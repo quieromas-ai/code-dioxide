@@ -338,6 +338,10 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         Poll with check_task_status. priority: 1 (lowest) to 5 (highest).
         submitted_by: who asked ([a-z0-9._-], at most 32; default: the MCP client's name).
         title: a one-line title for dashboards (default: the description's first line).
+        input_context: project_dir; for a lifecycle also base_branch (the branch merged into;
+        default: origin/HEAD's branch, else main or master, never the checkout) and
+        merge_strategy (squash, pr or none: none leaves the base untouched). See
+        docs/mcp-tools.md for every key.
         """
         return await provider.delegate_task(
             agent, description, input_context, priority, max_retries,
@@ -423,7 +427,8 @@ def build_mcp(provider: ToolProvider) -> MCPServer:
         source: engine | server | attempt-<n> | stderr-<n> | journal | step:<label> | script |
         inputs; omitted = merged timestamped timeline. done = nothing more and task finished.
         Pages run oldest first; tail=true (no cursor) returns the newest entries instead, with a
-        next_cursor that follows what is written after them.
+        next_cursor that follows what is written after them. Lines longer than log_line_chars
+        (default 2000) are cut with a marker unless full=true.
         """
         return await provider.get_task_logs(task_id, source, cursor, limit, full, tail)
 
