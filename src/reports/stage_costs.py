@@ -10,6 +10,7 @@ import aiosqlite
 from src.stage_cost import AttemptModel, Basis, Split, Tokens, ratios_for, split
 
 _Key = tuple[str, int, str]  # (task, attempt n, model)
+_Part = tuple[str, str, int]  # (task, label, attempt n)
 _CHUNK = 500
 
 
@@ -59,18 +60,22 @@ async def _attempt_models(
 
 async def _stage_tokens(
     db: aiosqlite.Connection, marks: str, ids: list[str]
-) -> tuple[dict[_Key, dict[str, Tokens]], set[tuple[str, str, int]]]:
+) -> tuple[dict[_Key, dict[str, Tokens]], set[_Part], set[_Part]]:
     """Per (task, attempt, model): each stage's tokens, keyed by label, plus the
-    (task, label, attempt) parts of the task's current workflow run. A fresh start leaves the
+    (task, label, attempt) parts of the task's current workflow run, and those that hold the
+    step's own agent run (not only one that was interrupted and run again). A fresh start leaves the
     old run's usage in place (its attempts' split needs it) but its stages are not the current
     steps, so they get no estimate."""
     out: dict[_Key, dict[str, Tokens]] = defaultdict(dict)
-    current: set[tuple[str, str, int]] = set()
+    current: set[_Part] = set()
+    own: set[_Part] = set()
     async with db.execute(
         "SELECT m.task_id, m.attempt_n, m.model, m.label, m.run_id = t.run_id AS current, "
+        "max(s.agent_id IS NULL OR s.agent_id = m.agent_id) AS own, "
         "sum(m.input_tokens) AS i, sum(m.output_tokens) AS o, sum(m.cache_read_tokens) AS r, "
         "sum(m.cache_write_5m_tokens) AS w5, sum(m.cache_write_1h_tokens) AS w1 "
         "FROM step_models m JOIN tasks t ON t.id = m.task_id "
+        "LEFT JOIN steps s ON s.task_id = m.task_id AND s.label = m.label "
         f"WHERE m.task_id IN ({marks}) GROUP BY m.task_id, m.attempt_n, m.model, m.label, m.run_id",
         ids,
     ) as cur:
@@ -86,7 +91,9 @@ async def _stage_tokens(
             )  # fmt: skip
             if r["current"]:
                 current.add((r["task_id"], r["label"], n))
-    return out, current
+            if r["own"]:
+                own.add((r["task_id"], r["label"], n))
+    return out, current, own
 
 
 async def task_costs(
@@ -96,25 +103,32 @@ async def task_costs(
 ) -> TaskCosts:
     """Stage estimates and parent overhead of ``task_ids``: one ``stage_cost.split`` per
     (attempt, model); a stage sums its parts (exact only if every part is), and is unknown when
-    a part's attempt has no known per-model cost. An attempt's overhead is unknown when one of
-    its models' cost is."""
+    a part's attempt has no known per-model cost, unless that attempt reported no cost at
+    all and the part is only an interrupted run the stage was run again after (left out: the
+    estimate is then the later run's). An attempt's
+    overhead is unknown when one of its models' cost is."""
     found = TaskCosts()
     attempts: dict[_Key, AttemptModel | None] = {}
     stage_parts: dict[_Key, dict[str, Tokens]] = {}
-    current: set[tuple[str, str, int]] = set()
+    current: set[_Part] = set()
+    own: set[_Part] = set()
     for start in range(0, len(task_ids), _CHUNK):  # SQLite caps bound variables
         ids = task_ids[start : start + _CHUNK]
         marks = ",".join("?" * len(ids))
         attempts |= await _attempt_models(db, marks, ids)
-        parts_of, current_of = await _stage_tokens(db, marks, ids)
+        parts_of, current_of, own_of = await _stage_tokens(db, marks, ids)
         stage_parts |= parts_of
         current |= current_of
+        own |= own_of
     splits: dict[_Key, Split | None] = {
         key: None if attempt is None else split(
             attempt, stage_parts.get(key, {}), ratios_for(key[2], overrides)
         )
         for key, attempt in attempts.items()
     }  # fmt: skip
+    with_cost = {
+        (task_id, n) for (task_id, n, _), attempt in attempts.items() if attempt is not None
+    }
     parts: dict[tuple[str, str], list[tuple[float, Basis] | None]] = defaultdict(list)
     earlier_runs: dict[tuple[str, int], float] = defaultdict(float)
     for key, stages in stage_parts.items():
@@ -127,6 +141,9 @@ async def task_costs(
                 if result is not None:
                     earlier_runs[(key[0], key[1])] += result.stages[label]
                 continue
+            superseded = (key[0], label, key[1]) not in own
+            if result is None and superseded and (key[0], key[1]) not in with_cost:
+                continue  # killed with its attempt, which reported no cost
             parts[(key[0], label)].append(
                 None if result is None else (result.stages[label], result.basis)
             )

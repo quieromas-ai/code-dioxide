@@ -28,6 +28,10 @@ All notable changes to code-dioxide. The format follows
 - `get_task_logs` / `GET /api/v1/tasks/{id}/logs` take `tail`: the newest entries of the log
   (pages otherwise run oldest first, so a long log's first page showed only its start).
 
+- Lifecycle result `test_count_mismatches` (`[{command, counts: {stage: n}}]`, only when there is
+  one): reviewers and QA stated different `tests_executed` for the same command on the approved
+  head. A flag for the reader (also in the final `progress_note`), never a gate.
+
 ### Changed
 
 - Lifecycle base branch: without `input_context.base_branch` a lifecycle now merges into the
@@ -39,8 +43,11 @@ All notable changes to code-dioxide. The format follows
   `full=true`, so one long stage result no longer ends the first page after a few entries.
 - A finished task's `progress_note` is its outcome, not a mid-run line: a lifecycle that
   completes, waits on a person or fails names where it stopped (and the ask's kind, the gate,
-  the review and how it merged); a completed single task's note is the last line of its final
-  reply (not a status header, a code fence or a rule).
+  the review and how it merged); a completed single task's note is the outcome of its final
+  reply: the one it labels (`Outcome: …`, `## Verdict`), else its first line of prose after a
+  status header. Never its last line, often a footer. One-line text fields lose `**bold**`
+  markers and a leading code span's closing backtick, not only the opening ones.
+- Branch slugs are cut at a word's end (`…-export`, not `…-export-roun`).
 - Reporting `/tasks/{id}/stages` and `/activity`: a script stage (setup, merge, verify, interpret)
   names `workflow-subagent` as its `stage_agent` instead of null.
 - Reports token: it now sees four one-line text fields (`title`, `progress_note`,
@@ -50,6 +57,11 @@ All notable changes to code-dioxide. The format follows
 
 ### Fixed
 
+- A running lifecycle's `tokens_used` (and the running stage's `billed_*_tokens`, `turns`) grows
+  while a stage runs; it stood still until the stage ended.
+- A lifecycle stage has its final `stage_tokens` and `tool_calls` as soon as it is `completed`
+  (they were null, or the last running reading, until the whole workflow ended), and the end of
+  the workflow does not revise them.
 - Merge stage: a branch that carries commits of another line of work (a commit of
   `<base>..<branch>` that another local branch or remote-tracking ref also has, e.g. after a
   stage reset the worktree onto `origin/main`) is refused (`needs_human`) by both strategies:
@@ -59,7 +71,7 @@ All notable changes to code-dioxide. The format follows
   branch is the slug of the shown part (it was null for every long title).
 - Reporting `/tasks/{id}`: a lifecycle's `output` adds `result` (status, stage, gate, review,
   `merge_sha`, `merged`, `approved_head`; `branch` under the task's rule).
-- A running lifecycle's `tokens_used` counts the billed tokens of its finished stages (it was
+- A running lifecycle's `tokens_used` counts the billed tokens of its stages (it was
   null until the parent ended); its `cost_usd` is null until then (it read 0.0).
 - Step rows: a finished stage keeps its last real tool, not the closing `StructuredOutput`; a
   stage no transcript measures (setup, merge) has a `duration_s` while running and once done.

@@ -83,14 +83,14 @@ nothing until it finishes, so a quiet log with a background task listed is waiti
 
 **One-line text fields.** The only free text the reports token sees (besides `branch`, a slug
 of the title shown only when it adds nothing to it). Each is one line (the first
-line with content, leading markdown markers `#`, `-`, `*`, `>` and backticks stripped,
-whitespace collapsed), redacted before it is cut, with the server user's home directory shown
+line with content, leading markdown markers `#`, `-`, `*`, `>` and backticks and `**bold**`
+stripped, whitespace collapsed), redacted before it is cut, with the server user's home directory shown
 as `~`, and capped with a closing `…`:
 
 | Field | Source | Cap |
 |---|---|---|
 | `title` | the `title` given at submit, else the first line of the description; null when both are empty | 80 |
-| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Once the attempt ends it is the outcome: for a lifecycle that completes, waits on a person or fails, a line built from its return (where it stopped, the ask's kind, gate, review, how it merged); for a completed single task, the last line with content of its final reply. Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 500 |
+| `progress_note` | the agent's latest assistant text: the parent session's for a single task, the running stage's for a lifecycle task (read from the stage transcript at each step mirror). Once the attempt ends it is the outcome: for a lifecycle that completes, waits on a person or fails, a line built from its return (where it stopped, the ask's kind, gate, review, how it merged); for a completed single task, the outcome of its final reply: the first one it labels (`Outcome: …`, `## Verdict: …`), else its first line of prose after a status header, else its first line. A lifecycle whose reviewers and QA state different test counts for one command on the approved head ends with `test counts differ (4307/4308)`. Stored on the task, so it stays after the task ends or waits. `progress_at`: when it was stored (ISO 8601) | 500 |
 | `error_summary` | the task's error, only while `status` is `failed` or `cancelled`, else null. An error holding a Python traceback gives its last line (the exception) | 200 |
 | `detail_summary` (attempt rows) | the attempt's detail, only when `outcome` is set and not `success`, else null; null too when the detail is JSON | 160 |
 | `live.background_tasks[].description` (`/tasks/{id}`, `/activity`) | the description the session gave a background task (a Bash `description`, say): model-written | 160 |

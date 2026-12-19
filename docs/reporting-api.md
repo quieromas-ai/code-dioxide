@@ -97,7 +97,7 @@ attempt cut short (no result line, or killed) whose session is never resumed wit
 than a task's `cost_usd` when the task spans the window's edge. While a task runs
 (`cost_partial: true`), a running attempt adds its interim result's figures; a lifecycle
 attempt has none until its parent ends, so its `tokens_used` (and the `/activity` row's
-`tokens`) adds the billed tokens of the stages finished so far, and its `cost_usd` is null
+`tokens`) adds the billed tokens of its stages so far (the running one included); its `cost_usd` is null
 until then: Claude Code reports cost only in a result, and dioxide keeps no price list.
 
 **Per model.** Each attempt's share is also split per model (`attempt_models`, from the result
@@ -122,18 +122,22 @@ plus `deduplicated_submissions` is the number of submit calls.
 
 **Stages.** A lifecycle task's steps carry their own numbers from the workflow's progress:
 agent type, model, `stage_tokens`, tool calls, last tool, duration. The workflow reports them
-once a stage ends; while a stage runs, the server reads them from its live transcript (tool
-calls, the last tool other than the final `StructuredOutput`, the latest turn's context size,
-duration and last activity so far), so a running stage is not blank. A number the workflow
-does not report at the end (a stage killed mid-run, say) keeps its last live value. `stage` is the label without
+only when the whole run ends, so the server reads them from each stage's live transcript every
+few seconds (tool calls, the last tool other than the final `StructuredOutput`, the latest
+turn's context size, duration and last activity so far): a running stage is not blank, and a
+stage served as `completed` has its final tokens and tool calls (a last turn written late is
+picked up within seconds; the end of the run does not revise them). Only its cost comes later
+(see **Stage cost**). A stage killed mid-run keeps its last live values. `stage` is the label without
 its `@aN` attempt suffix and `-rN` round segments (`review-r1-dx-reviewer-correctness@a1` →
 `review-dx-reviewer-correctness`); `label` stays as recorded. A stage served from cache on a
 resume keeps the numbers of the run that measured it; that run counts in `runs`, the replay in
 `cached_runs`.
-`stage_tokens` is the stage's context size as the workflow reports it, not billed tokens:
+`stage_tokens` is the stage's context size, not billed tokens:
 never add it to `tokens` or price it. Billed usage per stage (`billed_*_tokens`, `turns`) is read
-by the server from the stage's transcript when the step completes (each API turn once), and
-again at the attempt's end.
+by the server from the stage's transcript while it runs (each API turn once), and again when the
+step completes and at the attempt's end. A running lifecycle's `tokens_used` is the sum over its
+stages, the running one included, so it grows within a stage (`cost_partial` is true until the
+attempt ends; the parent session's own tokens are added then).
 
 Steps mirrored before progress numbers were recorded get them from
 `repair-usage` (from the run-store copy of the run file); it does not fill billed usage or
@@ -153,6 +157,8 @@ cache reads cost 0.05x base input, not 0.1x) and where the price depends on the 
 mode, regional or long-context pricing): set `DIOXIDE_COST_RATIOS` (see
 [Configuration](configuration.md)) to match your models. Null when the attempt has no
 per-model breakdown or the stage was not measured (it completed before 0.2.0).
+A stage killed with an attempt that reported no cost and then run again is estimated from the later
+run alone; its `billed_*_tokens` count both.
 
 `/tasks/{id}/graph` returns
 `{"nodes", "edges"}` in the field names of Grafana's Node Graph panel (`id`, `title`,

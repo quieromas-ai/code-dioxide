@@ -144,7 +144,7 @@ qa: qa
 deployer: deployer             # optional; without it the deploy stage never runs
 lifecycle_agent: coordinator   # delegating to this agent runs the lifecycle workflow
 aliases: {}                    # e.g. {feature: coordinator}; an alias must not shadow an agent slug
-branch_template: "dioxide/{slug}-{id8}"   # must contain {id8}; {slug}: kebab of the title (given, else the description's first line), 40 chars
+branch_template: "dioxide/{slug}-{id8}"   # must contain {id8}; {slug}: kebab of the title (given, else the description's first line), at most 40 chars, whole words
 ```
 
 Every named agent must exist. Give `lifecycle_agent` an agent of its own (the example ships

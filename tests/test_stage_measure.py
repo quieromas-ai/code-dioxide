@@ -125,7 +125,12 @@ async def test_write_usage_keeps_attempt_and_sums_current_run(env: Env) -> None:
 
 
 @pytest.mark.parametrize("final_mirror", [False, True])
-async def test_measured_reads_usage_once_unless_final(env: Env, final_mirror: bool) -> None:
+async def test_measured_reads_usage_once_unless_final(
+    env: Env, final_mirror: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once settled (``SETTLE_S`` after its end) a completed step is not reopened before the
+    attempt's final mirror."""
+    monkeypatch.setattr(engine_lifecycle, "SETTLE_S", 0.0)
     task_id = await lifecycle(env)
     home, cwd, session, run_id = env.settings.claude_home, str(env.repo), "sess", "wf_run"
     live = step_transcript_path(cwd, session, run_id, home, "a1")

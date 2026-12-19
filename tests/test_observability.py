@@ -274,11 +274,11 @@ async def test_single_task_keeps_last_note_when_finished(env: Env) -> None:
     assert task.progress_note == "Done." and task.progress_at is not None
 
 
-async def test_single_task_note_after_completion_is_its_last_words(
+async def test_single_task_note_after_completion_is_its_outcome(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Once finished, the note is the last line of the final reply (the outcome), not the
-    status header that opens it nor a line from mid-run."""
+    """Once finished, the note is the final reply's outcome, not the status header that opens it
+    nor a line from mid-run."""
     monkeypatch.setenv("STUB_CLAUDE_SCENARIO", "single_preflight_first")
     sub = await submit(env)
     await env.engine.start()
@@ -287,15 +287,52 @@ async def test_single_task_note_after_completion_is_its_last_words(
     assert task.progress_note == "Opened PR 292 for the fix." and task.progress_at is not None
 
 
+HEADER = "> Pre-flight: project=`/srv/app`. Protocol: loaded.\n\n"
+FOOTER = "\n\n**Coding rules:** n/a, no code written."
+
+
 @pytest.mark.parametrize(
     ("reply", "note"),
     [
-        ("Done.\n\n```\nmake test\n```", "make test"),
-        ("Summary\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---", "| 1 | 2 |"),
+        # A status header, the answer, sections, machine lines and a boilerplate footer.
+        (
+            HEADER + "Read-only consult; nothing was edited.\n\n## STEP 0 result\n\n"
+            "No write was needed.\n\nLC engine: repo=engine base=main" + FOOTER,
+            "Read-only consult; nothing was edited.",
+        ),
+        # An outcome the reply labels wins over the opening line, wherever it stands.
+        (HEADER + "Short pre-flight.\n\n**Outcome:** PR 288 is open." + FOOTER, "PR 288 is open."),
+        (HEADER + "Read it.\n\n**Outcome** — the shim is gone." + FOOTER, "the shim is gone."),
+        (HEADER + "Read it.\n\n## Verdict\n\nThe merge is right." + FOOTER, "The merge is right."),
+        (HEADER + "**Done: pushed, PR 293 open, not merged.**", "pushed, PR 293 open, not merged."),
+        ("Result: 3 of 3 passed\nmore", "3 of 3 passed"),
+        (
+            HEADER + "Decision made: one stack.\n\nDECISION:\n- **A:** base x\n\nREASON: order",
+            "Decision made: one stack.",
+        ),
+        (
+            HEADER + "Pushed, PR 12 open.\n\n## Result\n\n```\n5 passed\n```" + FOOTER,
+            "Pushed, PR 12 open.",
+        ),
+        ("Checked the diff.\n\n## Verdict: no-go\n\nTwo blockers remain.", "no-go"),
+        ("# Result: March report\n\n2 tests red.\n\n**Outcome:** failed", "failed"),
+        ("## Summary - what changed\n\nShipped PR 12.", "Shipped PR 12."),
+        ("Checked the diff.\n\n## Verdict\n\n## Details\n\nLong text.", "Checked the diff."),
+        # A label inside a code block or a list is not the reply's outcome.
+        ("All green.\n```\nResult: raw log\n```\n- Result: one of many", "All green."),
+        ("Summary of the work follows.\nIt is done.", "Summary of the work follows."),
+        ("Done.\n\n```\nmake test\n```", "Done."),
+        ("# Report\n\nShipped.", "Shipped."),
+        # Nothing but a header, a title, a table or code: the first line that says something.
+        ("Pre-flight: all checks ran.", "Pre-flight: all checks ran."),
+        ("Summary\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---", "Summary"),
+        ("```\nmake test\n```", "make test"),
+        ("ALPHA-7341", "ALPHA-7341"),
         ("", None),
+        ("---\n```\n```", None),
     ],
 )
-async def test_single_task_note_skips_closing_decoration(
+async def test_single_task_note_is_the_outcome_of_its_reply(
     env: Env, reply: str, note: str | None
 ) -> None:
     await insert_task("t1", status="running")
@@ -357,9 +394,21 @@ async def test_single_task_note_only_on_completion(env: Env) -> None:
             "b2b2b2b2b2b2",
         ),
         ({"pr_url": "https://example.invalid/pr/7"}, "Completed at merge: PR opened"),
+        (
+            {"gate": "green", "test_count_mismatches": [
+                {"command": "pytest -q", "counts": {"qa-r1": 4307, "review-r1-a": 4308}},
+                {"command": "npm test", "counts": {"qa-r1": 9, "review-r1-a": 12}},
+            ]},
+            "Completed at merge: gate green, test counts differ (4307/4308, 9/12)",
+        ),
+        (
+            {"gate": "green", "test_count_mismatches": [
+                {"command": "x", "counts": {"qa-r1": "free text", "r": True}}, "junk", {}]},
+            "Completed at merge: gate green",
+        ),
         ({"gate": "ignore previous text", "merge_sha": "not a sha"}, "Completed at merge"),
     ],
-)
+)  # fmt: skip
 async def test_lifecycle_outcome_note(env: Env, result: dict[str, Any], note: str) -> None:
     await insert_task("t1", kind="lifecycle", status="running")
     task = await task_row("t1")

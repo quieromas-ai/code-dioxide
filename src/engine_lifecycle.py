@@ -275,6 +275,11 @@ async def started_in_attempt(task_id: str, n: int) -> set[str]:
 
 
 # -- step mirror -------------------------------------------------------------------------------
+# How long after its end a completed step's transcript is still read: its last turn can be
+# written after the journal's result record.
+SETTLE_S = 30.0
+
+
 def _git(worktree: str | None) -> tuple[str | None, str | None]:
     if not worktree or not Path(worktree).is_dir():
         return None, None
@@ -380,16 +385,16 @@ def _running_stage_text(steps: list[journal.JournalStep], where: "_RunPlace") ->
 @dataclasses.dataclass(frozen=True)
 class Measured:
     """A step's transcript readings: real ``times`` (``(None, None)`` when already final),
-    billed ``usage`` once completed, and the transcript's last record time (``ended``), which
+    billed ``usage`` so far, and the transcript's last record time (``ended``), which
     places the agent run in an attempt. ``meta`` is the stage's spawn-time meta (None when
-    unknown). ``live``: a running step's tool calls, last tool, tokens, duration and last
-    activity so far (the progress entry has them only once the stage ends)."""
+    unknown). ``live``: the step's tool calls, last tool, tokens, duration and last activity so
+    far (the run file has them only once the whole workflow ends)."""
 
     times: tuple[float | None, float | None]
     usage: dict[str, journal.StageModelUsage] | None
     ended: float | None
     meta: journal.StageMeta | None = None
-    live: StageNumbers | None = None  # a running step's numbers so far, from its transcript
+    live: StageNumbers | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -411,12 +416,12 @@ def _measured(
     where: _RunPlace,
     final_mirror: bool,
 ) -> dict[str, Measured]:
-    """Per step, its real ``(start, end)`` and, once completed, its billed usage per model, from
-    its transcript (see ``journal.step_source``: live first, the run-store copy as fallback).
-    A step already mirrored as completed by the same agent keeps its times and usage (final: its
-    transcript is not reopened), except on the attempt's final mirror, which re-reads a
-    completed step's usage once: the journal can mark a step completed before its transcript's
-    last turn is written."""
+    """Per step, its real ``(start, end)``, its billed usage per model so far and its live
+    numbers, from its transcript (see ``journal.step_source``: live first, the run-store copy as
+    fallback). A step already mirrored as completed by the same agent keeps its times (final),
+    and its transcript is not reopened once settled, except on the attempt's final mirror: the
+    journal can mark a step completed before its transcript's last turn is written, so it is
+    read again for ``SETTLE_S`` after its end and once more at the attempt's end."""
     out: dict[str, Measured] = {}
     for step in steps:
         row = rows.get(step.label)
@@ -427,16 +432,19 @@ def _measured(
             and step.status == "completed"
             and row["agent_id"] == step.agent_id
         )
-        if step.agent_id is None or (final and not final_mirror):
+        settled = final and row is not None and time.time() - row["finished_at"] >= SETTLE_S
+        if step.agent_id is None or (settled and not final_mirror):
             continue
         source = journal.step_source(
             where.cwd, where.session, where.run_id, where.home, step.agent_id,
             runstore.step_copy_path(task_id, step.label), where.tdir,
         )  # fmt: skip
         read = journal.step_times(source)
-        usage = journal.step_usage(source, step.agent_id) if step.status == "completed" else None
+        live = _live_numbers(source, step.agent_id, read)
+        if step.status == "completed":
+            live = _final_numbers(live)
+        usage = _live_usage(source, step.agent_id)
         meta = None if final else journal.step_meta(source)
-        live = _live_numbers(source, step.agent_id, read) if step.status == "running" else None
         out[step.label] = Measured((None, None) if final else read, usage, read[1], meta, live)
     return out
 
@@ -453,6 +461,7 @@ class _LiveRead:
     tool_ids: set[str] = dataclasses.field(default_factory=set)
     last_tool: str | None = None
     context: int | None = None
+    turns: dict[str, journal.Turn] = dataclasses.field(default_factory=dict)
     foreign: bool = False  # the transcript belongs to another agent
 
 
@@ -465,7 +474,7 @@ def _live_numbers(
     times: tuple[float | None, float | None],
     now: float | None = None,
 ) -> StageNumbers | None:
-    """A running step's numbers so far from its live transcript, read incrementally: each
+    """A step's numbers so far from its live transcript, read incrementally: each
     mirror parses only the complete lines appended since the last one (the mirror runs every
     few seconds; a transcript can grow to tens of MB). Tool calls once per id, the last tool
     other than the final ``StructuredOutput``, the latest turn's context size (input + cache
@@ -499,6 +508,22 @@ def _live_numbers(
     )  # fmt: skip
 
 
+def _final_numbers(live: StageNumbers | None) -> StageNumbers | None:
+    """A completed step's numbers from its transcript. Its duration is its real start to end
+    (``_upsert``), not up to now; None for a transcript that reports no usage (not measured)."""
+    if live is None or live.stage_tokens is None:
+        return None
+    return dataclasses.replace(live, duration_s=None)
+
+
+def _live_usage(source: Path, agent_id: str) -> dict[str, journal.StageModelUsage] | None:
+    """Billed usage per model of what ``_live_numbers`` has read of ``source`` so far (each API
+    turn once, its last record wins, as ``journal.step_usage``); None when nothing was read or
+    the transcript is another agent's."""
+    read = _live_reads.get((str(source), agent_id))
+    return None if read is None or read.foreign else journal.usage_of(read.turns)
+
+
 def _live_line(read: _LiveRead, line: bytes, agent_id: str) -> None:
     if b'"assistant"' not in line:
         return
@@ -515,6 +540,8 @@ def _live_line(read: _LiveRead, line: bytes, agent_id: str) -> None:
     if isinstance(owner, str) and owner != agent_id:
         read.foreign = True
         return
+    if (turn := journal.turn_of(record)) is not None:
+        read.turns[turn[0]] = turn[1]
     usage = message.get("usage")
     if isinstance(usage, dict):
         context = sum(
@@ -568,6 +595,16 @@ def _fill(numbers: StageNumbers, live: StageNumbers) -> StageNumbers:
     )
 
 
+def _settled_by(row: dict[str, Any] | None, step: journal.JournalStep) -> bool:
+    """Whether ``row`` already holds the numbers of this agent's completed run of the step."""
+    return (
+        row is not None
+        and step.status == row["status"] == "completed"
+        and row["agent_id"] == step.agent_id
+        and row["stage_tokens"] is not None
+    )
+
+
 async def _upsert(
     db: aiosqlite.Connection,
     task_id: str,
@@ -615,6 +652,14 @@ async def _upsert(
     numbers = stage_numbers(entry)
     if live is not None and step.status == "running":
         numbers = _fill(numbers, live)
+    elif live is not None and not cached:
+        # The transcript's counts stand from completion on: the entry, which comes only when the
+        # whole workflow ends and counts a few tokens differently, fills in the rest.
+        numbers = dataclasses.replace(
+            _fill(numbers, live), stage_tokens=live.stage_tokens, tool_calls=live.tool_calls
+        )
+    elif _settled_by(row, step):
+        numbers = dataclasses.replace(numbers, stage_tokens=None, tool_calls=None)  # row's stay
     if numbers.last_tool == RESULT_TOOL:
         # The stage's closing report, not its work: the last real tool (tracked live) stays.
         numbers = dataclasses.replace(numbers, last_tool=None)

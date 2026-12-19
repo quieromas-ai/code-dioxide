@@ -203,6 +203,8 @@ const VERIFY_COMMAND = A.verify_command || null;
 const ANSWERS = A.answers || [];
 
 let lastQaLabel = null; // the label of the QA stage that ran last (merge_strategy none's stage)
+let head = null; // the head the implementer last committed: what a review round reads
+const testCounts = []; // {head, stage, command, count} of every count a review or QA stage stated
 let epoch = 0; // k of the last consumed answer; labels after it carry "@a{k}"
 let nextAnswer = 0; // index into ANSWERS; answers are consumed strictly in order
 const guidance = []; // human guidance from interpret stages, in the order it was given
@@ -228,6 +230,44 @@ function sh(value) {
 
 function answerPath(k) {
   return `${INPUTS}/answers/${k}.md`;
+}
+
+// A check's command without what differs between two stages running the same thing: whitespace, a
+// `cd <worktree> &&`, PYTHON* settings, a venv's or the system's bin directory, `python -m`.
+const PYTHON_SETTINGS = /^(?:PYTHON[A-Z]*=(?:"[^"]*"|'[^']*'|[^\s"']*) )+/;
+const BIN_DIR = /^(?:(?:\/\S*\/)?\.?venv|(?:\/usr|\/usr\/local|\/opt\/homebrew)?)\/bin\//;
+
+function commandKey(command) {
+  let text = command.trim().replace(/\s+/g, " ");
+  for (const dir of [A.worktree, sh(A.worktree), `"${A.worktree}"`]) {
+    if (text.startsWith(`cd ${dir} && `)) text = text.slice(`cd ${dir} && `.length);
+  }
+  text = text.replace(PYTHON_SETTINGS, "").replace(BIN_DIR, "");
+  return text.replace(/^python[\d.]* -m /, "");
+}
+
+function noteTestCounts(stageLabel, headSha, checks) {
+  for (const check of checks || []) {
+    if (!Number.isInteger(check.tests_executed) || typeof check.command !== "string") continue;
+    if (check.source === "not_verified" || check.result === "not_run") continue;
+    const entry = { head: headSha, stage: stageLabel, command: commandKey(check.command) };
+    testCounts.push({ ...entry, count: check.tests_executed });
+  }
+}
+
+// Reviewers and QA that ran one command on the approved head must state one test count. A
+// difference is reported with the result (a flaky or misread run), it never fails the gate.
+function flagTestCounts(approvedHead) {
+  const commands = new Map();
+  for (const { head: at, stage: by, command: key, count } of testCounts) {
+    if (at !== approvedHead) continue;
+    commands.set(key, { ...commands.get(key), [by]: count });
+  }
+  const differing = [...commands]
+    .filter(([, counts]) => new Set(Object.values(counts)).size > 1)
+    .map(([key, counts]) => ({ command: key, counts }));
+  if (differing.length > 0) outcome.test_count_mismatches = differing;
+  else delete outcome.test_count_mismatches;
 }
 
 // The next unconsumed answer if it belongs to this ask point, else null.
@@ -746,6 +786,7 @@ async function reviewRound(n, plan, verifyNote) {
   if (failed >= 0) halt("stage_failed", labels[failed]);
   const asking = verdicts.findIndex((v) => questionOf(v) !== null);
   if (asking >= 0) ask(labels[asking], "question", questionOf(verdicts[asking]));
+  verdicts.forEach((v, i) => noteTestCounts(labels[i], head, v.checks));
   const findings = verdicts.flatMap((v, i) => v.findings.map((f) => `[${ROLES.reviewers[i]}] ${f}`));
   return { approved: verdicts.every((v) => v.verdict === "approve"), findings };
 }
@@ -775,9 +816,10 @@ async function rounds({ name, phaseTitle, configured, check, fixKind, fixBase })
       if (last.passed) return last;
       if (used >= limit) break;
       roundEpoch = epoch;
-      await stage(fixBase(n), ROLES.implementer, phaseTitle, IMPLEMENT_SCHEMA, () =>
+      const fixed = await stage(fixBase(n), ROLES.implementer, phaseTitle, IMPLEMENT_SCHEMA, () =>
         fixKind(last.items, fixBase(n)),
       );
+      head = fixed.head_sha;
       if (epoch !== roundEpoch) used = 1;
     }
     const question =
@@ -846,6 +888,7 @@ function qaLoop(plan) {
       const base = `qa-r${n}`;
       const qa = await stage(base, ROLES.qa, "QA", QA_SCHEMA, () => qaPrompt(plan, base, note));
       lastQaLabel = label(base);
+      noteTestCounts(lastQaLabel, qa.head_sha, qa.checks);
       return { passed: qa.gate === "green", items: qa.failures, head: qa.head_sha };
     },
     fixKind: (items, base) => fixPrompt("QA", plan, items, base),
@@ -859,6 +902,7 @@ async function lifecycle() {
   for (;;) {
     outcome.review = null;
     outcome.gate = null;
+    delete outcome.test_count_mismatches;
     if (replan) plan = await planStage(plan);
     replan = true; // any later amend re-plans, even from a pinned plan
     const setup = await stage("setup", SCRIPT_AGENT, "Setup", SETUP_SCHEMA, setupPrompt, {
@@ -867,14 +911,16 @@ async function lifecycle() {
     });
     scriptExit(label("setup"), setup);
     scriptFailed(label("setup"), setup, Boolean(setup.head_sha));
-    await stage("implement", ROLES.implementer, "Implement", IMPLEMENT_SCHEMA, () =>
+    const implemented = await stage("implement", ROLES.implementer, "Implement", IMPLEMENT_SCHEMA, () =>
       implementPrompt(plan),
     );
+    head = implemented.head_sha;
     if ((await reviewLoop(plan)) === null) continue;
     outcome.review = "approve";
     const qa = await qaLoop(plan);
     if (qa === null) continue;
     outcome.gate = "green";
+    flagTestCounts(qa.head);
     // With a pinned plan (plan === null) the script cannot read plan.json, so the deploy agent
     // decides from that file whether a deploy is needed, and deployed:false is accepted there.
     const deploy = ROLES.deployer && (plan === null || plan.needs_deploy);
@@ -902,11 +948,11 @@ async function lifecycle() {
 // re-qualifies the branch with a fresh QA loop in the new epoch and merges its head; amend
 // re-plans (null); abort cancels.
 async function mergeLoop(plan, approvedHead) {
-  let head = approvedHead;
+  let mergeHead = approvedHead;
   let blocked = null;
   for (;;) {
     const mergeLabel = label("merge");
-    const buildPrompt = () => mergePrompt(head, blocked);
+    const buildPrompt = () => mergePrompt(mergeHead, blocked);
     const merged = await stage("merge", SCRIPT_AGENT, "Merge", MERGE_SCHEMA, buildPrompt, {
       asks: false,
       model: SCRIPT_MODEL,
@@ -929,7 +975,8 @@ async function mergeLoop(plan, approvedHead) {
       // Deliberately no deploy before the second merge: the new QA pass qualifies the new head.
       const qa = await qaLoop(plan);
       if (qa === null) return null;
-      head = qa.head;
+      mergeHead = qa.head;
+      flagTestCounts(qa.head);
       continue;
     }
     scriptFailed(mergeLabel, merged, Boolean(merged.merge_sha || merged.pr_url));

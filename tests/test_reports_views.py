@@ -151,6 +151,21 @@ async def test_reports_scope_shows_the_branch_of_a_title_cut_at_the_cap(env: Env
     assert body["branch"] == branch
 
 
+async def test_reports_scope_still_shows_a_branch_cut_mid_word(env: Env) -> None:
+    """Branches named before slugs were cut at a word's end: still a slug of the title."""
+    title = "Acme widget export rework with colours and rounding"
+    branch = "dioxide/acme-widget-export-rework-with-colours-a-t-old-00"
+    for task_id, stored in (("t-old-00001", branch), ("t-old-00002", branch[:-2] + "xx")):
+        await insert_task(
+            task_id, kind="lifecycle", description="Brief", title=title, branch=stored,
+            status="completed", created_at=1.0,
+        )  # fmt: skip
+    async with client_as(env, Access.reports) as client:
+        shown = (await client.get("/api/v1/tasks/t-old-00001")).json()
+        other = (await client.get("/api/v1/tasks/t-old-00002")).json()
+    assert shown["branch"] == branch and other["branch"] is None
+
+
 async def test_reports_scope_lists_the_lifecycle_result(env: Env) -> None:
     """A finished lifecycle's result (ids, enums, shas) reaches reports scope; its free
     text does not, and the branch in it follows the task's branch rule."""

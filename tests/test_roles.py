@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from src.registry import AgentDef, load_agents
-from src.roles import Roles, load_roles
+from src.roles import Roles, branch_slug, load_roles
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 SLUGS = ["planner", "implementer", "reviewer", "qa", "deployer", "lead"]
@@ -139,3 +139,29 @@ def test_branch_template_unknown_placeholder_raises(
 ) -> None:
     with pytest.raises(ValueError, match="branch_template' has an unknown placeholder"):
         load_roles(write_roles(tmp_path, branch_template=template), agents)
+
+
+@pytest.mark.parametrize(
+    ("title", "slug"),
+    [
+        # 40 characters end inside "and": the whole word goes
+        (
+            "Widget export rework, part 120: colours and rounding",
+            "widget-export-rework-part-120-colours",
+        ),
+        (
+            "Widgets export rework, part 12: colours and rounding",
+            "widgets-export-rework-part-12-colours",
+        ),
+        ("a" * 39 + " tail", "a" * 39),
+        ("a" * 40 + " tail", "a" * 40),  # the limit falls on a word's end
+        ("a" * 40, "a" * 40),
+        ("x" * 55, "x" * 40),  # one word longer than the limit: cut
+        ("x" * 55 + " tail", "x" * 40),
+        ("short title", "short-title"),
+        ("", "task"),
+        ("!!!", "task"),
+    ],
+)
+def test_branch_slug_never_ends_mid_word(title: str, slug: str) -> None:
+    assert branch_slug(title) == slug

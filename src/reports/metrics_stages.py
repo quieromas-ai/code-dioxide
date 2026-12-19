@@ -83,7 +83,8 @@ async def contributions(
         # a row replayed from cache keeps them, as it keeps stage_tokens.
         cost = costs.get((r["task_id"], r["label"]))
         values |= {c: r[c] for c in BILLED}
-        if cost is not None:
+        # An unfinished stage (its attempt is not costed yet) never hides a finished one's cost.
+        if cost is not None and (cost.cost_basis is not None or r["status"] == "completed"):
             values["estimated_cost_usd"] = cost.estimated_cost_usd
             values[f"_{cost.cost_basis or 'unknown'}"] = 1
         elif r["status"] == "completed":  # finished but never measured (before v11)

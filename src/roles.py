@@ -25,13 +25,24 @@ _KNOWN_KEYS = {
 }
 
 
-def branch_slug(text: str, limit: int = 40) -> str:
-    """The kebab-case slug of ``text``'s first line (the task's title by default): a branch name
-    carries nothing of the description beyond it."""
+SLUG_LIMIT = 40
+
+
+def _kebab(text: str) -> str:
     first = text.split("\n", 1)[0]
     ascii_text = unicodedata.normalize("NFKD", first).encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
-    return slug[:limit].strip("-") or "task"
+    return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
+
+
+def branch_slug(text: str, limit: int = SLUG_LIMIT) -> str:
+    """The kebab-case slug of ``text``'s first line (the task's title by default): a branch name
+    carries nothing of the description beyond it. At most ``limit`` characters, cut at a word's
+    end; a first word longer than that is cut itself."""
+    slug = _kebab(text)
+    if len(slug) > limit:
+        whole, _, _ = slug[: limit + 1].rpartition("-")
+        slug = whole or slug[:limit]
+    return slug or "task"
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,16 @@ class Roles:
 
     def branch_name(self, description: str, task_id: str) -> str:
         return self.branch_template.format(slug=branch_slug(description), id8=task_id[:8])
+
+    def branch_names(self, description: str, task_id: str) -> frozenset[str]:
+        """``branch_name`` and the name earlier versions gave (the slug cut mid-word)."""
+        old = _kebab(description)[:SLUG_LIMIT].strip("-") or "task"
+        return frozenset(
+            {
+                self.branch_name(description, task_id),
+                self.branch_template.format(slug=old, id8=task_id[:8]),
+            }
+        )
 
     def resolve(self, name: str) -> str:
         """Alias -> agent slug; an agent slug resolves to itself; anything else is a KeyError."""

@@ -1510,3 +1510,96 @@ def test_stages_that_run_commands_keep_their_logs_in_the_evidence_dir() -> None:
         assert "/tmp" in prompt, label  # named as the place not to use
     qa = _call(out, "qa-r2")["prompt"]
     assert f"{evidence}/" in qa and "before recording a check as not_run" in qa
+
+
+# -- test counts reported for one head -----------------------------------------------------------
+SUITE = 'pytest -m "not e2e" -q'
+
+
+def _check(command: str, count: Any, **over: Any) -> dict[str, Any]:
+    entry = {"command": command, "result": "pass", "source": "executed", "tests_executed": count}
+    return {k: v for k, v in (entry | over).items() if v is not None}
+
+
+def _counted(reviews: list[list[Any]], qa: list[Any], **args: Any) -> dict[str, Any]:
+    """One review round and QA of the head the implementer committed, with these ``checks``."""
+    slugs = [f"rev-{i}" for i in range(len(reviews))]
+    responses = _responses(
+        implement=[{**IMPL, "head_sha": "h-1"}],
+        **{f"review-r1-{s}": [{**APPROVE, "checks": c}]
+           for s, c in zip(slugs, reviews, strict=True)},
+        **{"qa-r1": [{**GREEN, "head_sha": "h-1", "checks": qa}]},
+    )  # fmt: skip
+    roles = {**_args()["roles"], "reviewers": slugs}
+    ret: dict[str, Any] = _run(_args(roles=roles, **args), responses)["return"]
+    assert ret["status"] == "completed"
+    return ret
+
+
+@pytest.mark.parametrize("strategy", ["none", "squash"])
+def test_differing_test_counts_for_one_head_are_flagged(strategy: str) -> None:
+    """The same command written three ways (a venv's python -m, a cd and an env prefix)."""
+    ret = _counted(
+        [
+            [_check(f"/srv/app/.venv/bin/python -m {SUITE}", 4307)],
+            [_check(f'cd {WORKTREE} && PYTHONPATH="src lib" python3.12 -m  {SUITE}', 4308)],
+        ],
+        [_check(SUITE, 4307)],
+        merge_strategy=strategy,
+    )
+    assert ret["result"]["test_count_mismatches"] == [
+        {"command": SUITE, "counts": {"review-r1-rev-0": 4307, "review-r1-rev-1": 4308,
+                                      "qa-r1": 4307}}
+    ]  # fmt: skip
+    assert ret["result"]["gate"] == "green"  # a flag for the reader, never a gate
+
+
+@pytest.mark.parametrize(
+    ("reviews", "qa"),
+    [
+        ([[_check(SUITE, 10)], [_check(SUITE, 10)]], [_check(SUITE, 10)]),
+        ([[_check(SUITE, 10)]], [_check("pytest tests/unit -q", 4)]),  # another command
+        ([[_check(SUITE, 10)]], [_check(SUITE, None)]),  # no count stated
+        ([[_check(SUITE, 9, source="not_verified")]], [_check(SUITE, 10)]),  # an unchecked claim
+        ([[_check(SUITE, 0, result="not_run")]], [_check(SUITE, 10)]),
+        ([[]], []),
+        # two packages of one repository
+        ([[_check("api/.venv/bin/pytest -q", 5)]], [_check("worker/.venv/bin/pytest -q", 6)]),
+        ([[_check("/srv/a/bin/test", 5)]], [_check("/srv/b/bin/test", 6)]),
+        ([[_check("cd api && npm test", 5)]], [_check("cd web && npm test", 6)]),
+    ],
+)
+def test_test_counts_that_agree_or_do_not_compare_are_not_flagged(
+    reviews: list[list[Any]], qa: list[Any]
+) -> None:
+    assert "test_count_mismatches" not in _counted(reviews, qa)["result"]
+
+
+def test_counts_of_an_earlier_head_are_not_compared() -> None:
+    """A fix round adds a test: the count of the head before it is not a mismatch."""
+    first = {**CHANGES, "checks": [_check(SUITE, 10)]}
+    second = {**APPROVE, "checks": [_check(SUITE, 11)]}
+    responses = _responses(
+        implement=[{**IMPL, "head_sha": "h-1"}],
+        **{
+            "review-r1-rev-a": [first], "fix-r1": [{**FIX, "head_sha": "h-2"}],
+            "review-r2-rev-a": [second],
+            "qa-r1": [{**GREEN, "head_sha": "h-2", "checks": [_check(SUITE, 11)]}],
+        },
+    )  # fmt: skip
+    ret = _run(_args(), responses)["return"]
+    assert "test_count_mismatches" not in ret["result"]
+
+
+def test_counts_after_a_qa_fix_compare_only_the_approved_head() -> None:
+    responses = _responses(
+        implement=[{**IMPL, "head_sha": "h-1"}],
+        **{
+            "review-r1-rev-a": [{**APPROVE, "checks": [_check(SUITE, 10)]}],
+            "qa-r1": [{**RED, "head_sha": "h-1", "checks": [_check(SUITE, 12)]}],
+            "qa-fix-r1": [{**FIX, "head_sha": "h-2"}],
+            "qa-r2": [{**GREEN, "head_sha": "h-2", "checks": [_check(SUITE, 13)]}],
+        },
+    )  # fmt: skip
+    ret = _run(_args(), responses)["return"]
+    assert "test_count_mismatches" not in ret["result"]

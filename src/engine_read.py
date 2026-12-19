@@ -51,11 +51,12 @@ WORKFLOW_TASK = "local_workflow"  # the background task type of a Workflow run
 
 
 def _branch_from_title(engine: "TaskEngine", task: Task) -> bool:
-    """Whether the branch name is exactly the current template over the title as reports scope
+    """Whether the branch name is the current template over the title as reports scope
     shows it (``observed_fields``: shaped, capped with "…"; the "…" dropped): the branch then
     shows nothing the title does not (reports scope shows the branch only then). A title cut at
     the cap qualifies when the slug of its shown part is the branch's (the slug keeps 40
-    characters): the cut hides nothing the branch shows."""
+    characters): the cut hides nothing the branch shows. A branch named before slugs were cut at
+    a word's end qualifies by the old cut."""
     roles = engine.roles
     if not task.branch or roles is None:
         return False
@@ -63,7 +64,7 @@ def _branch_from_title(engine: "TaskEngine", task: Task) -> bool:
     if shown is None:
         return False
     try:
-        return task.branch == roles.branch_name(shown.removesuffix(ELLIPSIS), task.id)
+        return task.branch in roles.branch_names(shown.removesuffix(ELLIPSIS), task.id)
     except (KeyError, IndexError, ValueError):
         return False
 
@@ -193,10 +194,10 @@ async def task_usage(
     """Cost and tokens of a task so far: its finished attempts (written at attempt end) plus, for
     an attempt still running, the last interim ``result`` record of its stream; a lifecycle
     attempt without one yet (its parent waits in the Workflow call) adds the billed tokens of the
-    stages measured so far, and its cost is None (not known before the parent's result: dioxide
-    has no price list). ``partial`` is true while the task runs an attempt: the figures can
-    still grow. An open attempt row on a task that is not
-    running (a leftover) adds nothing."""
+    stages measured so far (the running one included), and its cost is None (not known before the
+    parent's result: dioxide has no price list). ``partial`` is true while the task runs an
+    attempt: the figures can still grow. An open attempt row on a task that is not running (a
+    leftover) adds nothing."""
     task_id = task.id
     async with db.execute(
         "SELECT SUM(cost_usd) AS cost, SUM(tokens) AS tokens FROM attempts WHERE task_id = ?",

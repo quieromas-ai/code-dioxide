@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.database import write_tx
 from src.logpager import iso
-from src.reports.textfields import PROGRESS_NOTE_CAP, one_line
+from src.reports.textfields import PROGRESS_NOTE_CAP, clean_line, one_line
 from src.serverlog import LOGGER_NAME
 
 if TYPE_CHECKING:
@@ -31,6 +31,16 @@ _KIND = re.compile(r"[a-z_]{1,40}")
 _LABEL = re.compile(r"[a-z0-9-]{1,80}(@a[0-9]{1,4})?")
 _HEADLINES = {"completed": "Completed", "needs_human": "Waiting on a person", "failed": "Failed"}
 _DECORATION = re.compile(r"[`~\-=*_|:+ ]*")
+_FENCE = re.compile(r"\s*(```|~~~)")
+# A line that is not prose: a heading, a quote, a table row, a list item.
+_BLOCK = re.compile(r"\s*(#|>|\||[-*+]\s|\d+[.)]\s)")
+_STATUS_HEADER = re.compile(r"pre-?flight\b", re.IGNORECASE)
+_LABELS = "outcome|verdict|result|decision|recommendation|conclusion|summary"
+_LABELLED = re.compile(
+    rf"(?:{_LABELS}|done)(?:\s*\([^)]*\))?(?:\s*:|\s+[—–-])\s+(?P<text>\S.*)", re.IGNORECASE
+)
+_LABEL_ALONE = re.compile(rf"(?:{_LABELS})\s*:?", re.IGNORECASE)
+_TITLED = re.compile(r"(?:outcome|verdict|decision|conclusion)\b", re.IGNORECASE)
 STAGE_TEXT = "stage_text"  # watch-state key: the running stage's latest text (lifecycle)
 _STORED = "progress_note"  # watch-state key: the note last written (or found on the row)
 _log = logging.getLogger(LOGGER_NAME)
@@ -55,19 +65,54 @@ def final_note(
 ) -> str | None:
     """The note of a task whose attempt just ended in ``status``. A lifecycle (completed, waiting
     on a person, or failed): its outcome (where it stopped, the ask's kind, gate, review, how it
-    merged), built from its return's enum values and shas. A completed single task: its last
-    words, the last line with content of its final reply (a reply often opens with a status
-    header and ends with the outcome). Capped and redacted; None when there is nothing to say."""
+    merged, test counts that differ), built from its return's enum values, shas and numbers. A
+    completed single task: the outcome of its final reply (``_reply_outcome``). Capped and
+    redacted; None when there is nothing to say."""
     if not task.is_lifecycle and status != "completed":
         return None
     if task.is_lifecycle:
         return one_line(_outcome(workflow_return, status), PROGRESS_NOTE_CAP, engine.redactor)
-    for line in reversed((reply or "").splitlines()):
-        if _DECORATION.fullmatch(line.strip()):
-            continue  # a code fence, a rule or a table border says nothing
-        if note := one_line(line, PROGRESS_NOTE_CAP, engine.redactor):
-            return note
-    return None
+    return one_line(_reply_outcome(reply or ""), PROGRESS_NOTE_CAP, engine.redactor)
+
+
+def _reply_outcome(reply: str) -> str | None:
+    """The line of a final reply that says how it went: the first outcome it labels
+    (``Outcome: …``, ``## Verdict: …``, or the prose right under such a heading), else its first
+    line of prose after a status header (``Pre-flight: …``), else its first line with content.
+    Never its last line: replies end in footers and next steps. Code blocks count only for that
+    last resort."""
+    said: list[str] = []  # every line with content
+    prose: list[str] = []
+    fenced = labelled = False  # labelled: the line above was a label alone
+    for raw in reply.splitlines():
+        if _FENCE.match(raw):
+            fenced = not fenced
+            labelled = False
+            continue
+        line = clean_line(raw)
+        if not line or _DECORATION.fullmatch(raw.strip()):
+            continue
+        said.append(line)
+        if fenced:
+            continue
+        if _LABEL_ALONE.fullmatch(line):
+            labelled = True
+            continue
+        heading = raw.lstrip().startswith("#")
+        if _BLOCK.match(raw) and not heading:
+            labelled = False  # a label over a list, a table or code names no single outcome
+            continue
+        if labelled and not heading:
+            return line
+        # "# Result: March report" is a title; "## Verdict: no-go" is not.
+        if (found := _LABELLED.fullmatch(line)) and (not heading or _TITLED.match(line)):
+            return found["text"]
+        if heading:
+            labelled = False
+            continue
+        if not _STATUS_HEADER.match(line):
+            prose.append(line)
+    return next(iter(prose or said), None)
 
 
 def _outcome(value: Any, status: str) -> str | None:
@@ -85,10 +130,24 @@ def _outcome(value: Any, status: str) -> str | None:
         parts.append("PR opened")  # the URL names the repository: not for reports scope
     elif isinstance(head := result.get("approved_head"), str) and _SHA.fullmatch(head):
         parts.append(f"not merged, approved head {head[:12]}")
+    if differing := _count_mismatches(result.get("test_count_mismatches")):
+        parts.append(f"test counts differ ({', '.join(differing)})")
     if isinstance(kind := value.get("kind"), str) and _KIND.fullmatch(kind):
         parts.insert(0, kind)
     where = f" at {stage}" if isinstance(stage, str) and _LABEL.fullmatch(stage) else ""
     return f"{_HEADLINES[status]}{where}" + (": " + ", ".join(parts) if parts else "")
+
+
+def _count_mismatches(value: Any) -> list[str]:
+    """``low/high`` per command whose test counts differ between stages: numbers only (a command
+    is free text: not for reports scope)."""
+    found = []
+    for entry in value if isinstance(value, list) else []:
+        counts = entry.get("counts") if isinstance(entry, dict) else None
+        numbers = {n for n in counts.values() if type(n) is int} if isinstance(counts, dict) else ()
+        if len(numbers) > 1:
+            found.append("/".join(str(n) for n in sorted(numbers)))
+    return found
 
 
 async def record(engine: "TaskEngine", attempt: "Attempt", state: dict[str, Any]) -> None:

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -481,13 +482,39 @@ def _turn_usage(usage: dict[str, Any]) -> tuple[int, int, int, int, int]:
     )  # fmt: skip
 
 
+# One API turn's model and token counts, keyed by ``message.id`` in a transcript's turns.
+Turn = tuple[str, tuple[int, int, int, int, int]]
+
+
+def turn_of(record: dict[str, Any]) -> tuple[str, Turn] | None:
+    """``(message id, turn)`` of an assistant record; None without an id, a model or usage."""
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return None
+    msg_id, model, usage = message.get("id"), message.get("model"), message.get("usage")
+    if isinstance(msg_id, str) and isinstance(model, str) and isinstance(usage, dict):
+        return msg_id, (model, _turn_usage(usage))
+    return None
+
+
+def usage_of(turns: Mapping[str, Turn]) -> dict[str, StageModelUsage]:
+    """Billed usage per model of a transcript's turns (each API turn once)."""
+    sums: dict[str, list[int]] = {}
+    for model, counts in turns.values():
+        total = sums.setdefault(model, [0, 0, 0, 0, 0, 0])
+        for i, value in enumerate(counts):
+            total[i] += value
+        total[5] += 1
+    return {model: StageModelUsage(*values) for model, values in sorted(sums.items())}
+
+
 def step_usage(transcript: Path, agent_id: str | None = None) -> dict[str, StageModelUsage] | None:
     """Billed usage per ``message.model`` of a stage transcript: each assistant turn once (the
     transcript repeats a turn per content block, with the same ``message.id``; the last record
     wins), turns = distinct ids. None when the transcript is unreadable, or belongs to another
     agent than ``agent_id`` (a label-keyed run-store copy can still hold a restarted step's
     previous agent); unparseable lines are skipped."""
-    turns: dict[str, tuple[str, tuple[int, int, int, int, int]]] = {}
+    turns: dict[str, Turn] = {}
     try:
         with transcript.open("rb") as handle:
             for line in handle:
@@ -503,18 +530,11 @@ def step_usage(transcript: Path, agent_id: str | None = None) -> dict[str, Stage
                 owner = record.get("agentId")
                 if agent_id is not None and isinstance(owner, str) and owner != agent_id:
                     return None
-                msg_id, model, usage = message.get("id"), message.get("model"), message.get("usage")
-                if isinstance(msg_id, str) and isinstance(model, str) and isinstance(usage, dict):
-                    turns[msg_id] = (model, _turn_usage(usage))
+                if (found := turn_of(record)) is not None:
+                    turns[found[0]] = found[1]
     except OSError:
         return None
-    sums: dict[str, list[int]] = {}
-    for model, counts in turns.values():
-        total = sums.setdefault(model, [0, 0, 0, 0, 0, 0])
-        for i, value in enumerate(counts):
-            total[i] += value
-        total[5] += 1
-    return {model: StageModelUsage(*values) for model, values in sorted(sums.items())}
+    return usage_of(turns)
 
 
 @dataclass(frozen=True)
